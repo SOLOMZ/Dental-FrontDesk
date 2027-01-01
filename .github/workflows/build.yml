@@ -1,0 +1,61 @@
+# Compiles and tests FrontDesk on clean machines of GitHub, and packs the Windows release
+# from nothing but this repository and what tools/get_*.* fetch and check by their sums.
+# Nothing is signed or published here. Actions are named by commit: a tag can be moved.
+name: build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-26.04 # the first whose OpenSSL knows ML-KEM, which the tests compare ours with
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make -j4 -O test
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: MSYS
+          path-type: inherit # for the Python of Windows: packing uses a library of Windows
+          update: true
+          install: >-
+            gcc make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-lld
+      - run: make -j4 -O test
+      - name: make voice llm
+        run: |
+          sh tools/get_voice.sh voice
+          { ./fd_voice --check || true; } | grep '^device' # it loads; that there is no model for speech does not count
+          make llm
+      - name: make bundle
+        run: |
+          cp /usr/bin/msys-2.0.dll . # the one that the programs were built with
+          PATH="$PATH:/ucrt64/bin" make bundle MINGW_CC=/ucrt64/bin/gcc.exe
+      - name: The packed program starts without MSYS2
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          ./fd_unified.exe --smoke > $null
+      - name: Pack as for a release
+        shell: pwsh
+        run: |
+          cd tools
+          python -c "import make_dist as d; d.DIST.mkdir(exist_ok=True); d.pack_windows()"
+          Get-FileHash ../dist/*.zip, ../fd_unified.exe | Format-List
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/frontdesk-windows-x86_64.zip
+          archive: false
+          if-no-files-found: error

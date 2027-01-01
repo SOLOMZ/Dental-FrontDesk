@@ -89,6 +89,7 @@ a line for each is in `src/tui/fd_tui.c`, `src/client/fd_agent.c`, `src/client/f
 | other computers of the clinic: the model | `src/net/fd_host.c` | `main` |
 | the terminal program of the agent | `src/client/fd_chat_app.c` | `command`, `run` |
 | what is built, and from what | `Makefile` | `test:`, `bundle:` |
+| what GitHub builds and tests | `.github/workflows/build.yml` | `linux:`, `windows:` |
 
 Tests are in `tests/test_PART.c`, one part for each area: domain, chat, agent, work, clinical,
 vault, safety, send, host, tui, ascii, lan.
