@@ -1,4 +1,6 @@
-# FrontDesk
+![App Dashboard Screenshot](images/logo.jpeg)
+
+# Dental FrontDesk
 
 The front desk of a dental clinic, in a terminal: visits, patients, insurance, referrals, money, stock, periodontal charts,
 hints on X-rays, and an agent that does the work when you tell it what you want. English and Arabic.
