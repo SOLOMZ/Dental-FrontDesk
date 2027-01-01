@@ -25,7 +25,7 @@ SHELL := $(TOOLCHAIN_SH)
 endif
 CFLAGS   ?= -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
             -Wpedantic -Wconversion -Wshadow -Wdouble-promotion -Wformat=2 -Wno-format-nonliteral \
-            -Wvla -Wwrite-strings -Wpointer-arith -g -O2 -MMD -MP -fstack-protector-strong
+            -Wvla -Wwrite-strings -Wpointer-arith -g -O2 -MMD -MP -MT $@ -fstack-protector-strong
 ifeq ($(shell uname -s),Darwin)
 CFLAGS   += -D_DARWIN_C_SOURCE
 endif
