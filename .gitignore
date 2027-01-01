@@ -1,0 +1,37 @@
+# built, fetched or made on this computer
+/build/
+/dist/
+/llm/
+/voice/
+/models/
+/fd_*
+/*.exe
+/*.dll
+/knowledge/knowledge.db
+/dentharness/build/*
+!/dentharness/build/build_*
+/dentharness/dentlm/*
+!/dentharness/dentlm/journals.json
+!/dentharness/dentlm/tokenizer.json
+__pycache__/
+*.log
+
+# a clinic's own: never into a repository
+*.db
+*.db-*
+*.db.*
+*.fdz
+*.pem
+host.key
+/patients/
+/backups/
+/old-files/
+/agent/
+/model-cache/
+/inbox/
+dentasm.llm
+
+# tools of whoever works here
+.claude/
+graphify-out/
+.graphifyignore

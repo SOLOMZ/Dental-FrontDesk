@@ -1,0 +1,962 @@
+//
+// dentasm sm_86 kernels (hand-written PTX 7.8, JIT-compiled by the driver via cuModuleLoadData).
+// Every kernel takes the same parameter list so the host fills one block for all launches:
+//   p_in p_w p_b p_res p_out : u64 device pointers
+//   p_n p_h p_wd p_c p_k p_p p_q p_r p_s p_pad p_act : u32
+// Activations are NHWC fp16. Conv weights are [K][R][R][C] fp16 with C % 8 == 0 and K % 8 == 0,
+// depthwise weights are [3][3][C], biases [K]. act: 0 = linear, 1 = HardSwish, 2 = sigmoid.
+//
+.version 7.8
+.target sm_86
+.address_size 64
+
+// ---------------------------------------------------------------------------------------------
+// k_im2col_gemm_mma_f16: implicit-GEMM convolution (stem 3x3 and all 1x1 convs) + bias + act
+// (+ residual). GEMM view: M = N*P*Q output pixels, N = K output channels, K = R*R*C.
+// CTA tile 64x64x32, 4 warps (2x2, 32x32 each), cp.async double buffering (zero-fill for
+// padding / tails), ldmatrix.x4 fragments, mma.sync.m16n8k16 f32 accumulate, epilogue staged
+// through shared memory for 16-byte coalesced NHWC stores.
+// grid = (ceil(M/64), ceil(K/64)), block = 128.
+// smem: A[2][64][40] f16 at 0, B[2][64][40] f16 at 10240 (rows padded to 80 B: conflict-free
+// ldmatrix); the epilogue reuses it as C[64][68] f32.
+// ---------------------------------------------------------------------------------------------
+.visible .entry k_im2col_gemm_mma_f16(
+	.param .u64 p_in, .param .u64 p_w, .param .u64 p_b, .param .u64 p_res, .param .u64 p_out,
+	.param .u32 p_n, .param .u32 p_h, .param .u32 p_wd, .param .u32 p_c, .param .u32 p_k,
+	.param .u32 p_p, .param .u32 p_q, .param .u32 p_r, .param .u32 p_s, .param .u32 p_pad,
+	.param .u32 p_act)
+.maxntid 128, 1, 1
+{
+	.reg .pred	%p<12>;
+	.reg .b16	%h<8>;
+	.reg .b32	%r<64>;
+	.reg .b64	%rd<16>;
+	.reg .f32	%c<32>;
+	.reg .f32	%v<8>;
+	.reg .f32	%t<2>;
+	.reg .b32	%a<8>;
+	.reg .b32	%b<8>;
+	.shared .align 128 .b8 gsm[20480];
+
+	ld.param.u64	%rd1, [p_in];
+	ld.param.u64	%rd2, [p_w];
+	ld.param.u64	%rd3, [p_b];
+	ld.param.u64	%rd4, [p_res];
+	ld.param.u64	%rd5, [p_out];
+	cvta.to.global.u64	%rd1, %rd1;
+	cvta.to.global.u64	%rd2, %rd2;
+	cvta.to.global.u64	%rd3, %rd3;
+	cvta.to.global.u64	%rd5, %rd5;
+	ld.param.u32	%r1, [p_n];
+	ld.param.u32	%r2, [p_h];
+	ld.param.u32	%r3, [p_wd];
+	ld.param.u32	%r4, [p_c];
+	ld.param.u32	%r5, [p_k];
+	ld.param.u32	%r6, [p_p];
+	ld.param.u32	%r7, [p_q];
+	ld.param.u32	%r8, [p_r];
+	ld.param.u32	%r9, [p_s];
+	ld.param.u32	%r10, [p_pad];
+	ld.param.u32	%r11, [p_act];
+
+	mul.lo.u32	%r12, %r6, %r7;			// PQ
+	mul.lo.u32	%r13, %r12, %r1;		// M
+	mul.lo.u32	%r14, %r8, %r8;
+	mul.lo.u32	%r14, %r14, %r4;		// Kg = R*R*C
+	add.u32		%r15, %r14, 31;
+	shr.u32		%r15, %r15, 5;			// k tiles
+	mov.u32		%r16, %tid.x;
+	shr.u32		%r17, %r16, 5;			// warp
+	and.b32		%r18, %r16, 31;			// lane
+	mov.u32		%r19, %ctaid.x;
+	shl.b32		%r19, %r19, 6;			// m0
+	mov.u32		%r20, %ctaid.y;
+	shl.b32		%r20, %r20, 6;			// n0
+	shr.u32		%r21, %r16, 2;			// loader row (and row + 32)
+	and.b32		%r22, %r16, 3;
+	shl.b32		%r22, %r22, 3;			// loader k offset in tile (kc * 8)
+
+	// loader A row 0: output pixel m0 + lrow -> image base row, h/w origin
+	add.u32		%r40, %r19, %r21;
+	setp.lt.u32	%p1, %r40, %r13;
+	div.u32		%r41, %r40, %r12;
+	rem.u32		%r42, %r40, %r12;
+	div.u32		%r43, %r42, %r7;
+	rem.u32		%r44, %r42, %r7;
+	mul.lo.u32	%r23, %r41, %r2;		// img * H
+	mul.lo.u32	%r24, %r43, %r9;
+	sub.u32		%r24, %r24, %r10;		// p*stride - pad
+	mul.lo.u32	%r25, %r44, %r9;
+	sub.u32		%r25, %r25, %r10;		// q*stride - pad
+	// loader A row 1: pixel + 32
+	add.u32		%r40, %r40, 32;
+	setp.lt.u32	%p2, %r40, %r13;
+	div.u32		%r41, %r40, %r12;
+	rem.u32		%r42, %r40, %r12;
+	div.u32		%r43, %r42, %r7;
+	rem.u32		%r44, %r42, %r7;
+	mul.lo.u32	%r26, %r41, %r2;
+	mul.lo.u32	%r27, %r43, %r9;
+	sub.u32		%r27, %r27, %r10;
+	mul.lo.u32	%r28, %r44, %r9;
+	sub.u32		%r28, %r28, %r10;
+	// loader B rows: output channel n0 + lrow (+32) -> weight row address
+	add.u32		%r40, %r20, %r21;
+	setp.lt.u32	%p3, %r40, %r5;
+	mul.wide.u32	%rd6, %r40, %r14;
+	shl.b64		%rd6, %rd6, 1;
+	add.u64		%rd6, %rd6, %rd2;
+	add.u32		%r40, %r40, 32;
+	setp.lt.u32	%p4, %r40, %r5;
+	mul.wide.u32	%rd7, %r40, %r14;
+	shl.b64		%rd7, %rd7, 1;
+	add.u64		%rd7, %rd7, %rd2;
+
+	// shared addresses
+	mov.u32		%r29, gsm;
+	mul.lo.u32	%r30, %r21, 80;
+	shl.b32		%r40, %r22, 1;
+	add.u32		%r30, %r30, %r40;
+	add.u32		%r30, %r30, %r29;		// cp.async dst: A[0][lrow][kc*8]
+	and.b32		%r40, %r17, 1;			// warp m
+	shl.b32		%r40, %r40, 5;
+	and.b32		%r41, %r18, 15;
+	add.u32		%r40, %r40, %r41;
+	mul.lo.u32	%r31, %r40, 80;
+	shr.u32		%r41, %r18, 4;
+	shl.b32		%r41, %r41, 4;
+	add.u32		%r31, %r31, %r41;
+	add.u32		%r31, %r31, %r29;		// ldmatrix A: row wm*32 + (lane&15), k (lane>>4)*8
+	shr.u32		%r40, %r17, 1;			// warp n
+	shl.b32		%r40, %r40, 5;
+	and.b32		%r41, %r18, 7;
+	add.u32		%r40, %r40, %r41;
+	shr.u32		%r41, %r18, 4;
+	shl.b32		%r41, %r41, 3;
+	add.u32		%r40, %r40, %r41;
+	mul.lo.u32	%r32, %r40, 80;
+	shr.u32		%r41, %r18, 3;
+	and.b32		%r41, %r41, 1;
+	shl.b32		%r41, %r41, 4;
+	add.u32		%r32, %r32, %r41;
+	add.u32		%r32, %r32, %r29;
+	add.u32		%r32, %r32, 10240;		// ldmatrix B: n wn*32 + (lane&7) + ((lane>>4)<<3), k ((lane>>3)&1)*8
+
+	mov.f32		%c0, 0f00000000;
+	mov.f32		%c1, 0f00000000;
+	mov.f32		%c2, 0f00000000;
+	mov.f32		%c3, 0f00000000;
+	mov.f32		%c4, 0f00000000;
+	mov.f32		%c5, 0f00000000;
+	mov.f32		%c6, 0f00000000;
+	mov.f32		%c7, 0f00000000;
+	mov.f32		%c8, 0f00000000;
+	mov.f32		%c9, 0f00000000;
+	mov.f32		%c10, 0f00000000;
+	mov.f32		%c11, 0f00000000;
+	mov.f32		%c12, 0f00000000;
+	mov.f32		%c13, 0f00000000;
+	mov.f32		%c14, 0f00000000;
+	mov.f32		%c15, 0f00000000;
+	mov.f32		%c16, 0f00000000;
+	mov.f32		%c17, 0f00000000;
+	mov.f32		%c18, 0f00000000;
+	mov.f32		%c19, 0f00000000;
+	mov.f32		%c20, 0f00000000;
+	mov.f32		%c21, 0f00000000;
+	mov.f32		%c22, 0f00000000;
+	mov.f32		%c23, 0f00000000;
+	mov.f32		%c24, 0f00000000;
+	mov.f32		%c25, 0f00000000;
+	mov.f32		%c26, 0f00000000;
+	mov.f32		%c27, 0f00000000;
+	mov.f32		%c28, 0f00000000;
+	mov.f32		%c29, 0f00000000;
+	mov.f32		%c30, 0f00000000;
+	mov.f32		%c31, 0f00000000;
+
+	// pipeline: iteration i loads tile i (if any) into stage i&1, then computes tile i-1
+	mov.u32		%r33, 0;
+$G_loop:
+	setp.ge.u32	%p5, %r33, %r15;
+	@%p5 bra	$G_commit;
+	shl.b32		%r40, %r33, 5;
+	add.u32		%r40, %r40, %r22;		// kg
+	setp.lt.u32	%p6, %r40, %r14;
+	rem.u32		%r41, %r40, %r4;		// c
+	div.u32		%r42, %r40, %r4;		// r*R + s
+	div.u32		%r43, %r42, %r8;		// r
+	rem.u32		%r44, %r42, %r8;		// s
+	and.b32		%r45, %r33, 1;
+	mul.lo.u32	%r45, %r45, 5120;
+	add.u32		%r45, %r45, %r30;
+	cvt.u64.u32	%rd9, %r41;
+	// A row 0
+	add.u32		%r46, %r24, %r43;
+	add.u32		%r47, %r25, %r44;
+	setp.lt.u32	%p7, %r46, %r2;
+	setp.lt.u32	%p8, %r47, %r3;
+	and.pred	%p7, %p7, %p8;
+	and.pred	%p7, %p7, %p1;
+	and.pred	%p7, %p7, %p6;
+	add.u32		%r48, %r23, %r46;
+	mad.lo.u32	%r48, %r48, %r3, %r47;
+	mul.wide.u32	%rd8, %r48, %r4;
+	add.u64		%rd8, %rd8, %rd9;
+	shl.b64		%rd8, %rd8, 1;
+	add.u64		%rd8, %rd8, %rd1;
+	selp.b64	%rd8, %rd8, %rd1, %p7;
+	selp.u32	%r49, 16, 0, %p7;
+	cp.async.ca.shared.global [%r45], [%rd8], 16, %r49;
+	// A row 1
+	add.u32		%r46, %r27, %r43;
+	add.u32		%r47, %r28, %r44;
+	setp.lt.u32	%p7, %r46, %r2;
+	setp.lt.u32	%p8, %r47, %r3;
+	and.pred	%p7, %p7, %p8;
+	and.pred	%p7, %p7, %p2;
+	and.pred	%p7, %p7, %p6;
+	add.u32		%r48, %r26, %r46;
+	mad.lo.u32	%r48, %r48, %r3, %r47;
+	mul.wide.u32	%rd8, %r48, %r4;
+	add.u64		%rd8, %rd8, %rd9;
+	shl.b64		%rd8, %rd8, 1;
+	add.u64		%rd8, %rd8, %rd1;
+	selp.b64	%rd8, %rd8, %rd1, %p7;
+	selp.u32	%r49, 16, 0, %p7;
+	add.u32		%r50, %r45, 2560;
+	cp.async.ca.shared.global [%r50], [%rd8], 16, %r49;
+	// B rows
+	mul.wide.u32	%rd9, %r40, 2;
+	and.pred	%p7, %p3, %p6;
+	add.u64		%rd8, %rd6, %rd9;
+	selp.b64	%rd8, %rd8, %rd2, %p7;
+	selp.u32	%r49, 16, 0, %p7;
+	add.u32		%r50, %r45, 10240;
+	cp.async.ca.shared.global [%r50], [%rd8], 16, %r49;
+	and.pred	%p7, %p4, %p6;
+	add.u64		%rd8, %rd7, %rd9;
+	selp.b64	%rd8, %rd8, %rd2, %p7;
+	selp.u32	%r49, 16, 0, %p7;
+	add.u32		%r50, %r45, 12800;
+	cp.async.ca.shared.global [%r50], [%rd8], 16, %r49;
+$G_commit:
+	cp.async.commit_group;
+	add.u32		%r33, %r33, 1;
+	setp.eq.u32	%p5, %r33, 1;
+	@%p5 bra	$G_loop;
+	cp.async.wait_group 1;
+	bar.sync	0;
+	and.b32		%r40, %r33, 1;
+	mul.lo.u32	%r40, %r40, 5120;
+	add.u32		%r41, %r31, %r40;
+	add.u32		%r42, %r32, %r40;
+	// k16 step 0
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%r41];
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a4, %a5, %a6, %a7}, [%r41+1280];
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r42];
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r42+1280];
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c0, %c1, %c2, %c3}, {%a0, %a1, %a2, %a3}, {%b0, %b1}, {%c0, %c1, %c2, %c3};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c4, %c5, %c6, %c7}, {%a0, %a1, %a2, %a3}, {%b2, %b3}, {%c4, %c5, %c6, %c7};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c8, %c9, %c10, %c11}, {%a0, %a1, %a2, %a3}, {%b4, %b5}, {%c8, %c9, %c10, %c11};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c12, %c13, %c14, %c15}, {%a0, %a1, %a2, %a3}, {%b6, %b7}, {%c12, %c13, %c14, %c15};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c16, %c17, %c18, %c19}, {%a4, %a5, %a6, %a7}, {%b0, %b1}, {%c16, %c17, %c18, %c19};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c20, %c21, %c22, %c23}, {%a4, %a5, %a6, %a7}, {%b2, %b3}, {%c20, %c21, %c22, %c23};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c24, %c25, %c26, %c27}, {%a4, %a5, %a6, %a7}, {%b4, %b5}, {%c24, %c25, %c26, %c27};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c28, %c29, %c30, %c31}, {%a4, %a5, %a6, %a7}, {%b6, %b7}, {%c28, %c29, %c30, %c31};
+	// k16 step 1
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%r41+32];
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a4, %a5, %a6, %a7}, [%r41+1312];
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r42+32];
+	ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r42+1312];
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c0, %c1, %c2, %c3}, {%a0, %a1, %a2, %a3}, {%b0, %b1}, {%c0, %c1, %c2, %c3};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c4, %c5, %c6, %c7}, {%a0, %a1, %a2, %a3}, {%b2, %b3}, {%c4, %c5, %c6, %c7};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c8, %c9, %c10, %c11}, {%a0, %a1, %a2, %a3}, {%b4, %b5}, {%c8, %c9, %c10, %c11};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c12, %c13, %c14, %c15}, {%a0, %a1, %a2, %a3}, {%b6, %b7}, {%c12, %c13, %c14, %c15};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c16, %c17, %c18, %c19}, {%a4, %a5, %a6, %a7}, {%b0, %b1}, {%c16, %c17, %c18, %c19};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c20, %c21, %c22, %c23}, {%a4, %a5, %a6, %a7}, {%b2, %b3}, {%c20, %c21, %c22, %c23};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c24, %c25, %c26, %c27}, {%a4, %a5, %a6, %a7}, {%b4, %b5}, {%c24, %c25, %c26, %c27};
+	mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%c28, %c29, %c30, %c31}, {%a4, %a5, %a6, %a7}, {%b6, %b7}, {%c28, %c29, %c30, %c31};
+	bar.sync	0;
+	sub.u32		%r40, %r33, 1;
+	setp.lt.u32	%p5, %r40, %r15;
+	@%p5 bra	$G_loop;
+
+	// epilogue 1: accumulators -> C[64][68] f32 (row = wm*32 + mt*16 + g (+8), col = wn*32 + nt*8 + 2t)
+	cp.async.wait_all;
+	bar.sync	0;
+	shr.u32		%r40, %r18, 2;
+	and.b32		%r41, %r17, 1;
+	shl.b32		%r41, %r41, 5;
+	add.u32		%r41, %r41, %r40;
+	mul.lo.u32	%r41, %r41, 68;
+	shr.u32		%r42, %r17, 1;
+	shl.b32		%r42, %r42, 5;
+	add.u32		%r41, %r41, %r42;
+	and.b32		%r42, %r18, 3;
+	shl.b32		%r42, %r42, 1;
+	add.u32		%r41, %r41, %r42;
+	shl.b32		%r41, %r41, 2;
+	add.u32		%r41, %r41, %r29;
+	st.shared.v2.f32	[%r41], {%c0, %c1};
+	st.shared.v2.f32	[%r41+2176], {%c2, %c3};
+	st.shared.v2.f32	[%r41+32], {%c4, %c5};
+	st.shared.v2.f32	[%r41+2208], {%c6, %c7};
+	st.shared.v2.f32	[%r41+64], {%c8, %c9};
+	st.shared.v2.f32	[%r41+2240], {%c10, %c11};
+	st.shared.v2.f32	[%r41+96], {%c12, %c13};
+	st.shared.v2.f32	[%r41+2272], {%c14, %c15};
+	st.shared.v2.f32	[%r41+4352], {%c16, %c17};
+	st.shared.v2.f32	[%r41+6528], {%c18, %c19};
+	st.shared.v2.f32	[%r41+4384], {%c20, %c21};
+	st.shared.v2.f32	[%r41+6560], {%c22, %c23};
+	st.shared.v2.f32	[%r41+4416], {%c24, %c25};
+	st.shared.v2.f32	[%r41+6592], {%c26, %c27};
+	st.shared.v2.f32	[%r41+4448], {%c28, %c29};
+	st.shared.v2.f32	[%r41+6624], {%c30, %c31};
+	bar.sync	0;
+
+	// epilogue 2: each thread finishes 4 chunks of 8 channels: + bias, act, + residual, fp16 store
+	setp.ne.u64	%p9, %rd4, 0;
+	@%p9 cvta.to.global.u64	%rd4, %rd4;
+	mov.u32		%r34, 0;
+$G_epi:
+	shl.b32		%r40, %r34, 7;
+	add.u32		%r40, %r40, %r16;
+	shr.u32		%r41, %r40, 3;			// tile row
+	and.b32		%r42, %r40, 7;			// channel chunk
+	add.u32		%r43, %r19, %r41;		// m
+	shl.b32		%r44, %r42, 3;
+	add.u32		%r44, %r44, %r20;		// n
+	setp.ge.u32	%p10, %r43, %r13;
+	setp.ge.u32	%p11, %r44, %r5;
+	or.pred		%p10, %p10, %p11;
+	@%p10 bra	$G_epi_next;
+	mul.lo.u32	%r45, %r41, 68;
+	shl.b32		%r46, %r42, 3;
+	add.u32		%r45, %r45, %r46;
+	shl.b32		%r45, %r45, 2;
+	add.u32		%r45, %r45, %r29;
+	ld.shared.v4.f32	{%v0, %v1, %v2, %v3}, [%r45];
+	ld.shared.v4.f32	{%v4, %v5, %v6, %v7}, [%r45+16];
+	mul.wide.u32	%rd8, %r44, 2;
+	add.u64		%rd8, %rd8, %rd3;
+	ld.global.nc.v4.b32	{%r50, %r51, %r52, %r53}, [%rd8];
+	mov.b32		{%h0, %h1}, %r50;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v0, %v0, %t0;
+	add.f32		%v1, %v1, %t1;
+	mov.b32		{%h0, %h1}, %r51;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v2, %v2, %t0;
+	add.f32		%v3, %v3, %t1;
+	mov.b32		{%h0, %h1}, %r52;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v4, %v4, %t0;
+	add.f32		%v5, %v5, %t1;
+	mov.b32		{%h0, %h1}, %r53;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v6, %v6, %t0;
+	add.f32		%v7, %v7, %t1;
+	setp.ne.u32	%p11, %r11, 1;
+	@%p11 bra	$G_no_hswish;
+	add.f32		%t0, %v0, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v0, %v0, %t0;
+	add.f32		%t0, %v1, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v1, %v1, %t0;
+	add.f32		%t0, %v2, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v2, %v2, %t0;
+	add.f32		%t0, %v3, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v3, %v3, %t0;
+	add.f32		%t0, %v4, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v4, %v4, %t0;
+	add.f32		%t0, %v5, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v5, %v5, %t0;
+	add.f32		%t0, %v6, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v6, %v6, %t0;
+	add.f32		%t0, %v7, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v7, %v7, %t0;
+$G_no_hswish:
+	setp.ne.u32	%p11, %r11, 2;
+	@%p11 bra	$G_no_sigmoid;
+	mul.f32		%t0, %v0, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v0, %t0;
+	mul.f32		%t0, %v1, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v1, %t0;
+	mul.f32		%t0, %v2, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v2, %t0;
+	mul.f32		%t0, %v3, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v3, %t0;
+	mul.f32		%t0, %v4, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v4, %t0;
+	mul.f32		%t0, %v5, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v5, %t0;
+	mul.f32		%t0, %v6, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v6, %t0;
+	mul.f32		%t0, %v7, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%t0, %t0;
+	add.f32		%t0, %t0, 0f3F800000;
+	rcp.rn.f32	%v7, %t0;
+$G_no_sigmoid:
+	mul.wide.u32	%rd10, %r43, %r5;
+	cvt.u64.u32	%rd11, %r44;
+	add.u64		%rd10, %rd10, %rd11;
+	shl.b64		%rd10, %rd10, 1;		// (m*K + n) * 2
+	@!%p9 bra	$G_no_res;
+	add.u64		%rd12, %rd10, %rd4;
+	ld.global.v4.b32	{%r50, %r51, %r52, %r53}, [%rd12];
+	mov.b32		{%h0, %h1}, %r50;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v0, %v0, %t0;
+	add.f32		%v1, %v1, %t1;
+	mov.b32		{%h0, %h1}, %r51;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v2, %v2, %t0;
+	add.f32		%v3, %v3, %t1;
+	mov.b32		{%h0, %h1}, %r52;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v4, %v4, %t0;
+	add.f32		%v5, %v5, %t1;
+	mov.b32		{%h0, %h1}, %r53;
+	cvt.f32.f16	%t0, %h0;
+	cvt.f32.f16	%t1, %h1;
+	add.f32		%v6, %v6, %t0;
+	add.f32		%v7, %v7, %t1;
+$G_no_res:
+	cvt.rn.f16.f32	%h0, %v0;
+	cvt.rn.f16.f32	%h1, %v1;
+	cvt.rn.f16.f32	%h2, %v2;
+	cvt.rn.f16.f32	%h3, %v3;
+	cvt.rn.f16.f32	%h4, %v4;
+	cvt.rn.f16.f32	%h5, %v5;
+	cvt.rn.f16.f32	%h6, %v6;
+	cvt.rn.f16.f32	%h7, %v7;
+	mov.b32		%r50, {%h0, %h1};
+	mov.b32		%r51, {%h2, %h3};
+	mov.b32		%r52, {%h4, %h5};
+	mov.b32		%r53, {%h6, %h7};
+	add.u64		%rd12, %rd10, %rd5;
+	st.global.v4.b32	[%rd12], {%r50, %r51, %r52, %r53};
+$G_epi_next:
+	add.u32		%r34, %r34, 1;
+	setp.lt.u32	%p10, %r34, 4;
+	@%p10 bra	$G_epi;
+	ret;
+}
+
+// ---------------------------------------------------------------------------------------------
+// k_dwconv3x3_f16: depthwise 3x3 (pad 1, stride 1|2) + bias + HardSwish, NHWC.
+// CTA = 8x8 output pixels x 32 channels; the (7s+3)^2 x 32-channel input halo tile is staged
+// in shared memory with zero-filling cp.async, then each thread produces 1 pixel x 8 channels.
+// grid = (ceil(Q/8), ceil(P/8), N*C/32), block = 256. Uses p_in p_w p_b p_out n h wd c p q s.
+// ---------------------------------------------------------------------------------------------
+.visible .entry k_dwconv3x3_f16(
+	.param .u64 p_in, .param .u64 p_w, .param .u64 p_b, .param .u64 p_res, .param .u64 p_out,
+	.param .u32 p_n, .param .u32 p_h, .param .u32 p_wd, .param .u32 p_c, .param .u32 p_k,
+	.param .u32 p_p, .param .u32 p_q, .param .u32 p_r, .param .u32 p_s, .param .u32 p_pad,
+	.param .u32 p_act)
+.maxntid 256, 1, 1
+{
+	.reg .pred	%p<6>;
+	.reg .b16	%h<8>;
+	.reg .b32	%r<64>;
+	.reg .b64	%rd<16>;
+	.reg .f32	%v<8>;
+	.reg .f32	%x<2>;
+	.reg .f32	%y<2>;
+	.reg .f32	%t<1>;
+	.shared .align 16 .b8 dsm[18496];
+
+	ld.param.u64	%rd1, [p_in];
+	ld.param.u64	%rd2, [p_w];
+	ld.param.u64	%rd3, [p_b];
+	ld.param.u64	%rd5, [p_out];
+	cvta.to.global.u64	%rd1, %rd1;
+	cvta.to.global.u64	%rd2, %rd2;
+	cvta.to.global.u64	%rd3, %rd3;
+	cvta.to.global.u64	%rd5, %rd5;
+	ld.param.u32	%r2, [p_h];
+	ld.param.u32	%r3, [p_wd];
+	ld.param.u32	%r4, [p_c];
+	ld.param.u32	%r6, [p_p];
+	ld.param.u32	%r7, [p_q];
+	ld.param.u32	%r9, [p_s];
+
+	mov.u32		%r10, %tid.x;
+	mov.u32		%r11, %ctaid.z;
+	shr.u32		%r12, %r4, 5;			// channel groups of 32
+	div.u32		%r13, %r11, %r12;		// img
+	rem.u32		%r14, %r11, %r12;
+	shl.b32		%r14, %r14, 5;			// c0
+	mul.lo.u32	%r15, %r9, 7;
+	add.u32		%r15, %r15, 3;			// tile width TW = 7s + 3
+	mul.lo.u32	%r16, %r15, %r15;
+	shl.b32		%r16, %r16, 2;			// 16-byte vectors in the tile
+	mov.u32		%r17, %ctaid.y;
+	shl.b32		%r17, %r17, 3;			// p0
+	mov.u32		%r18, %ctaid.x;
+	shl.b32		%r18, %r18, 3;			// q0
+	mul.lo.u32	%r19, %r17, %r9;
+	sub.u32		%r19, %r19, 1;			// input row origin
+	mul.lo.u32	%r20, %r18, %r9;
+	sub.u32		%r20, %r20, 1;			// input col origin
+	mul.lo.u32	%r21, %r13, %r2;		// img * H
+	mov.u32		%r22, dsm;
+
+	mov.u32		%r23, %r10;
+$D_load:
+	setp.ge.u32	%p1, %r23, %r16;
+	@%p1 bra	$D_loaded;
+	shr.u32		%r24, %r23, 2;			// tile pixel
+	and.b32		%r25, %r23, 3;			// 8-channel vector
+	div.u32		%r26, %r24, %r15;
+	rem.u32		%r27, %r24, %r15;
+	add.u32		%r26, %r26, %r19;		// ih
+	add.u32		%r27, %r27, %r20;		// iw
+	setp.lt.u32	%p2, %r26, %r2;
+	setp.lt.u32	%p3, %r27, %r3;
+	and.pred	%p2, %p2, %p3;
+	add.u32		%r28, %r21, %r26;
+	mad.lo.u32	%r28, %r28, %r3, %r27;
+	mul.wide.u32	%rd6, %r28, %r4;
+	shl.b32		%r29, %r25, 3;
+	add.u32		%r29, %r29, %r14;
+	cvt.u64.u32	%rd7, %r29;
+	add.u64		%rd6, %rd6, %rd7;
+	shl.b64		%rd6, %rd6, 1;
+	add.u64		%rd6, %rd6, %rd1;
+	selp.b64	%rd6, %rd6, %rd1, %p2;
+	selp.u32	%r30, 16, 0, %p2;
+	shl.b32		%r31, %r23, 4;
+	add.u32		%r31, %r31, %r22;
+	cp.async.ca.shared.global [%r31], [%rd6], 16, %r30;
+	add.u32		%r23, %r23, 256;
+	bra		$D_load;
+$D_loaded:
+	cp.async.commit_group;
+	cp.async.wait_group 0;
+	bar.sync	0;
+
+	and.b32		%r32, %r10, 3;			// channel vector
+	shr.u32		%r33, %r10, 2;
+	shr.u32		%r34, %r33, 3;			// py
+	and.b32		%r35, %r33, 7;			// px
+	add.u32		%r36, %r17, %r34;		// p
+	add.u32		%r37, %r18, %r35;		// q
+	setp.ge.u32	%p1, %r36, %r6;
+	setp.ge.u32	%p2, %r37, %r7;
+	or.pred		%p1, %p1, %p2;
+	@%p1 bra	$D_exit;
+	shl.b32		%r38, %r32, 3;
+	add.u32		%r38, %r38, %r14;		// first channel
+	mul.wide.u32	%rd8, %r38, 2;
+	add.u64		%rd9, %rd8, %rd3;
+	ld.global.nc.v4.b32	{%r40, %r41, %r42, %r43}, [%rd9];
+	mov.b32		{%h0, %h1}, %r40;
+	cvt.f32.f16	%v0, %h0;
+	cvt.f32.f16	%v1, %h1;
+	mov.b32		{%h0, %h1}, %r41;
+	cvt.f32.f16	%v2, %h0;
+	cvt.f32.f16	%v3, %h1;
+	mov.b32		{%h0, %h1}, %r42;
+	cvt.f32.f16	%v4, %h0;
+	cvt.f32.f16	%v5, %h1;
+	mov.b32		{%h0, %h1}, %r43;
+	cvt.f32.f16	%v6, %h0;
+	cvt.f32.f16	%v7, %h1;
+	add.u64		%rd10, %rd8, %rd2;		// &w[0][0][first channel]
+	mul.wide.u32	%rd11, %r4, 2;			// tap stride
+	mul.lo.u32	%r44, %r34, %r9;
+	mul.lo.u32	%r44, %r44, %r15;
+	mul.lo.u32	%r45, %r35, %r9;
+	add.u32		%r44, %r44, %r45;
+	shl.b32		%r44, %r44, 6;
+	shl.b32		%r45, %r32, 4;
+	add.u32		%r44, %r44, %r45;
+	add.u32		%r44, %r44, %r22;		// smem tap (0,0)
+	shl.b32		%r46, %r15, 6;			// smem row stride
+	mov.u32		%r47, 0;
+$D_row:
+	mov.u32		%r48, 0;
+	mov.u32		%r49, %r44;
+$D_col:
+	ld.shared.v4.b32	{%r50, %r51, %r52, %r53}, [%r49];
+	ld.global.nc.v4.b32	{%r54, %r55, %r56, %r57}, [%rd10];
+	mov.b32		{%h0, %h1}, %r50;
+	mov.b32		{%h2, %h3}, %r54;
+	cvt.f32.f16	%x0, %h0;
+	cvt.f32.f16	%x1, %h1;
+	cvt.f32.f16	%y0, %h2;
+	cvt.f32.f16	%y1, %h3;
+	fma.rn.f32	%v0, %x0, %y0, %v0;
+	fma.rn.f32	%v1, %x1, %y1, %v1;
+	mov.b32		{%h0, %h1}, %r51;
+	mov.b32		{%h2, %h3}, %r55;
+	cvt.f32.f16	%x0, %h0;
+	cvt.f32.f16	%x1, %h1;
+	cvt.f32.f16	%y0, %h2;
+	cvt.f32.f16	%y1, %h3;
+	fma.rn.f32	%v2, %x0, %y0, %v2;
+	fma.rn.f32	%v3, %x1, %y1, %v3;
+	mov.b32		{%h0, %h1}, %r52;
+	mov.b32		{%h2, %h3}, %r56;
+	cvt.f32.f16	%x0, %h0;
+	cvt.f32.f16	%x1, %h1;
+	cvt.f32.f16	%y0, %h2;
+	cvt.f32.f16	%y1, %h3;
+	fma.rn.f32	%v4, %x0, %y0, %v4;
+	fma.rn.f32	%v5, %x1, %y1, %v5;
+	mov.b32		{%h0, %h1}, %r53;
+	mov.b32		{%h2, %h3}, %r57;
+	cvt.f32.f16	%x0, %h0;
+	cvt.f32.f16	%x1, %h1;
+	cvt.f32.f16	%y0, %h2;
+	cvt.f32.f16	%y1, %h3;
+	fma.rn.f32	%v6, %x0, %y0, %v6;
+	fma.rn.f32	%v7, %x1, %y1, %v7;
+	add.u64		%rd10, %rd10, %rd11;
+	add.u32		%r49, %r49, 64;
+	add.u32		%r48, %r48, 1;
+	setp.lt.u32	%p1, %r48, 3;
+	@%p1 bra	$D_col;
+	add.u32		%r44, %r44, %r46;
+	add.u32		%r47, %r47, 1;
+	setp.lt.u32	%p1, %r47, 3;
+	@%p1 bra	$D_row;
+
+	add.f32		%t0, %v0, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v0, %v0, %t0;
+	add.f32		%t0, %v1, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v1, %v1, %t0;
+	add.f32		%t0, %v2, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v2, %v2, %t0;
+	add.f32		%t0, %v3, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v3, %v3, %t0;
+	add.f32		%t0, %v4, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v4, %v4, %t0;
+	add.f32		%t0, %v5, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v5, %v5, %t0;
+	add.f32		%t0, %v6, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v6, %v6, %t0;
+	add.f32		%t0, %v7, 0f40400000;
+	max.f32		%t0, %t0, 0f00000000;
+	min.f32		%t0, %t0, 0f40C00000;
+	mul.f32		%t0, %t0, 0f3E2AAAAB;
+	mul.f32		%v7, %v7, %t0;
+	cvt.rn.f16.f32	%h0, %v0;
+	cvt.rn.f16.f32	%h1, %v1;
+	cvt.rn.f16.f32	%h2, %v2;
+	cvt.rn.f16.f32	%h3, %v3;
+	cvt.rn.f16.f32	%h4, %v4;
+	cvt.rn.f16.f32	%h5, %v5;
+	cvt.rn.f16.f32	%h6, %v6;
+	cvt.rn.f16.f32	%h7, %v7;
+	mov.b32		%r50, {%h0, %h1};
+	mov.b32		%r51, {%h2, %h3};
+	mov.b32		%r52, {%h4, %h5};
+	mov.b32		%r53, {%h6, %h7};
+	mul.lo.u32	%r58, %r13, %r6;
+	add.u32		%r58, %r58, %r36;
+	mad.lo.u32	%r58, %r58, %r7, %r37;
+	mul.wide.u32	%rd12, %r58, %r4;
+	cvt.u64.u32	%rd13, %r38;
+	add.u64		%rd12, %rd12, %rd13;
+	shl.b64		%rd12, %rd12, 1;
+	add.u64		%rd12, %rd12, %rd5;
+	st.global.v4.b32	[%rd12], {%r50, %r51, %r52, %r53};
+$D_exit:
+	ret;
+}
+
+// ---------------------------------------------------------------------------------------------
+// k_gap_fc_f16: global average pool + Linear(C -> O) + softmax (act 0) or sigmoid (act 1),
+// f32 output [N][O]. One CTA per image, C <= 256, O <= 64. grid = N, block = 256.
+// Uses p_in p_w p_b p_out h wd c k(=O) act.
+// ---------------------------------------------------------------------------------------------
+.visible .entry k_gap_fc_f16(
+	.param .u64 p_in, .param .u64 p_w, .param .u64 p_b, .param .u64 p_res, .param .u64 p_out,
+	.param .u32 p_n, .param .u32 p_h, .param .u32 p_wd, .param .u32 p_c, .param .u32 p_k,
+	.param .u32 p_p, .param .u32 p_q, .param .u32 p_r, .param .u32 p_s, .param .u32 p_pad,
+	.param .u32 p_act)
+.maxntid 256, 1, 1
+{
+	.reg .pred	%p<4>;
+	.reg .b16	%h<1>;
+	.reg .b32	%r<32>;
+	.reg .b64	%rd<16>;
+	.reg .f32	%f<12>;
+	.shared .align 16 .b8 fsm[1296];		// mean[256] f32 | logit[64] f32 | max, 1/sum
+
+	ld.param.u64	%rd1, [p_in];
+	ld.param.u64	%rd2, [p_w];
+	ld.param.u64	%rd3, [p_b];
+	ld.param.u64	%rd5, [p_out];
+	cvta.to.global.u64	%rd1, %rd1;
+	cvta.to.global.u64	%rd2, %rd2;
+	cvta.to.global.u64	%rd3, %rd3;
+	cvta.to.global.u64	%rd5, %rd5;
+	ld.param.u32	%r2, [p_h];
+	ld.param.u32	%r3, [p_wd];
+	ld.param.u32	%r4, [p_c];
+	ld.param.u32	%r5, [p_k];
+	ld.param.u32	%r11, [p_act];
+
+	mov.u32		%r10, %tid.x;
+	mov.u32		%r12, %ctaid.x;			// img
+	mul.lo.u32	%r13, %r2, %r3;			// HW
+	mov.u32		%r14, fsm;
+	cvt.rn.f32.u32	%f1, %r13;
+	rcp.rn.f32	%f1, %f1;
+	mul.lo.u32	%r16, %r12, %r13;
+	mul.wide.u32	%rd6, %r16, %r4;
+	shl.b64		%rd6, %rd6, 1;
+	add.u64		%rd6, %rd6, %rd1;		// &in[img][0][0]
+	mul.wide.u32	%rd8, %r4, 2;			// pixel stride
+
+	mov.u32		%r15, %r10;
+$F_chan:
+	setp.ge.u32	%p1, %r15, %r4;
+	@%p1 bra	$F_chan_done;
+	mul.wide.u32	%rd7, %r15, 2;
+	add.u64		%rd7, %rd7, %rd6;
+	mov.f32		%f2, 0f00000000;
+	mov.u32		%r17, 0;
+$F_pix:
+	ld.global.nc.b16	%h0, [%rd7];
+	cvt.f32.f16	%f3, %h0;
+	add.f32		%f2, %f2, %f3;
+	add.u64		%rd7, %rd7, %rd8;
+	add.u32		%r17, %r17, 1;
+	setp.lt.u32	%p1, %r17, %r13;
+	@%p1 bra	$F_pix;
+	mul.f32		%f2, %f2, %f1;
+	shl.b32		%r18, %r15, 2;
+	add.u32		%r18, %r18, %r14;
+	st.shared.f32	[%r18], %f2;
+	add.u32		%r15, %r15, 256;
+	bra		$F_chan;
+$F_chan_done:
+	bar.sync	0;
+
+	mov.u32		%r15, %r10;
+$F_out:
+	setp.ge.u32	%p1, %r15, %r5;
+	@%p1 bra	$F_out_done;
+	mul.wide.u32	%rd9, %r15, 2;
+	add.u64		%rd9, %rd9, %rd3;
+	ld.global.nc.b16	%h0, [%rd9];
+	cvt.f32.f16	%f4, %h0;
+	mul.lo.u32	%r19, %r15, %r4;
+	mul.wide.u32	%rd10, %r19, 2;
+	add.u64		%rd10, %rd10, %rd2;
+	mov.u32		%r20, %r14;
+	mov.u32		%r21, 0;
+$F_dot:
+	ld.shared.f32	%f5, [%r20];
+	ld.global.nc.b16	%h0, [%rd10];
+	cvt.f32.f16	%f6, %h0;
+	fma.rn.f32	%f4, %f5, %f6, %f4;
+	add.u32		%r20, %r20, 4;
+	add.u64		%rd10, %rd10, 2;
+	add.u32		%r21, %r21, 1;
+	setp.lt.u32	%p1, %r21, %r4;
+	@%p1 bra	$F_dot;
+	shl.b32		%r22, %r15, 2;
+	add.u32		%r22, %r22, %r14;
+	st.shared.f32	[%r22+1024], %f4;
+	add.u32		%r15, %r15, 256;
+	bra		$F_out;
+$F_out_done:
+	bar.sync	0;
+	setp.ne.u32	%p2, %r11, 0;
+	@%p2 bra	$F_sigmoid;
+
+	setp.ne.u32	%p3, %r10, 0;			// softmax: thread 0 reduces max and 1/sum
+	@%p3 bra	$F_reduced;
+	ld.shared.f32	%f7, [%r14+1024];
+	mov.u32		%r23, 1;
+$F_max:
+	setp.ge.u32	%p1, %r23, %r5;
+	@%p1 bra	$F_max_done;
+	shl.b32		%r24, %r23, 2;
+	add.u32		%r24, %r24, %r14;
+	ld.shared.f32	%f8, [%r24+1024];
+	max.f32		%f7, %f7, %f8;
+	add.u32		%r23, %r23, 1;
+	bra		$F_max;
+$F_max_done:
+	mov.f32		%f9, 0f00000000;
+	mov.u32		%r23, 0;
+$F_sum:
+	shl.b32		%r24, %r23, 2;
+	add.u32		%r24, %r24, %r14;
+	ld.shared.f32	%f8, [%r24+1024];
+	sub.f32		%f8, %f8, %f7;
+	mul.f32		%f8, %f8, 0f3FB8AA3B;
+	ex2.approx.ftz.f32	%f8, %f8;
+	add.f32		%f9, %f9, %f8;
+	add.u32		%r23, %r23, 1;
+	setp.lt.u32	%p1, %r23, %r5;
+	@%p1 bra	$F_sum;
+	rcp.rn.f32	%f9, %f9;
+	st.shared.f32	[%r14+1280], %f7;
+	st.shared.f32	[%r14+1284], %f9;
+$F_reduced:
+	bar.sync	0;
+	ld.shared.f32	%f7, [%r14+1280];
+	ld.shared.f32	%f9, [%r14+1284];
+	mov.u32		%r15, %r10;
+$F_softmax:
+	setp.ge.u32	%p1, %r15, %r5;
+	@%p1 bra	$F_exit;
+	shl.b32		%r24, %r15, 2;
+	add.u32		%r25, %r24, %r14;
+	ld.shared.f32	%f8, [%r25+1024];
+	sub.f32		%f8, %f8, %f7;
+	mul.f32		%f8, %f8, 0f3FB8AA3B;
+	ex2.approx.ftz.f32	%f8, %f8;
+	mul.f32		%f8, %f8, %f9;
+	mad.lo.u32	%r26, %r12, %r5, %r15;
+	mul.wide.u32	%rd11, %r26, 4;
+	add.u64		%rd11, %rd11, %rd5;
+	st.global.f32	[%rd11], %f8;
+	add.u32		%r15, %r15, 256;
+	bra		$F_softmax;
+
+$F_sigmoid:
+	mov.u32		%r15, %r10;
+$F_sig_loop:
+	setp.ge.u32	%p1, %r15, %r5;
+	@%p1 bra	$F_exit;
+	shl.b32		%r24, %r15, 2;
+	add.u32		%r25, %r24, %r14;
+	ld.shared.f32	%f8, [%r25+1024];
+	mul.f32		%f8, %f8, 0fBFB8AA3B;
+	ex2.approx.ftz.f32	%f8, %f8;
+	add.f32		%f8, %f8, 0f3F800000;
+	rcp.rn.f32	%f8, %f8;
+	mad.lo.u32	%r26, %r12, %r5, %r15;
+	mul.wide.u32	%rd11, %r26, 4;
+	add.u64		%rd11, %rd11, %rd5;
+	st.global.f32	[%rd11], %f8;
+	add.u32		%r15, %r15, 256;
+	bra		$F_sig_loop;
+$F_exit:
+	ret;
+}
+
+// ---------------------------------------------------------------------------------------------
+// k_clahe_roi_prep: u16 radiograph pixels [0, 65535] -> fp16 [-1, 1] as NHWC with C = 8
+// (channel 0 = pixel, 1..7 = 0) so the stem conv runs on the 16-byte implicit-GEMM path.
+// Contrast enhancement itself runs on the CPU (AVX2) before upload.
+// grid = ceil(N*H*W/256), block = 256. Uses p_in p_out n h wd.
+// ---------------------------------------------------------------------------------------------
+.visible .entry k_clahe_roi_prep(
+	.param .u64 p_in, .param .u64 p_w, .param .u64 p_b, .param .u64 p_res, .param .u64 p_out,
+	.param .u32 p_n, .param .u32 p_h, .param .u32 p_wd, .param .u32 p_c, .param .u32 p_k,
+	.param .u32 p_p, .param .u32 p_q, .param .u32 p_r, .param .u32 p_s, .param .u32 p_pad,
+	.param .u32 p_act)
+.maxntid 256, 1, 1
+{
+	.reg .pred	%p<2>;
+	.reg .b16	%h<2>;
+	.reg .b32	%r<12>;
+	.reg .b64	%rd<6>;
+	.reg .f32	%f<2>;
+
+	ld.param.u64	%rd1, [p_in];
+	ld.param.u64	%rd5, [p_out];
+	cvta.to.global.u64	%rd1, %rd1;
+	cvta.to.global.u64	%rd5, %rd5;
+	ld.param.u32	%r1, [p_n];
+	ld.param.u32	%r2, [p_h];
+	ld.param.u32	%r3, [p_wd];
+	mul.lo.u32	%r4, %r1, %r2;
+	mul.lo.u32	%r4, %r4, %r3;
+	mov.u32		%r5, %ctaid.x;
+	mov.u32		%r6, %tid.x;
+	mad.lo.u32	%r5, %r5, 256, %r6;
+	setp.ge.u32	%p1, %r5, %r4;
+	@%p1 bra	$P_exit;
+	mul.wide.u32	%rd2, %r5, 2;
+	add.u64		%rd2, %rd2, %rd1;
+	ld.global.nc.u16	%r7, [%rd2];
+	cvt.rn.f32.u32	%f1, %r7;
+	mul.rn.f32	%f1, %f1, 0f38000080;		// 2/65535
+	sub.rn.f32	%f1, %f1, 0f3F800000;
+	cvt.rn.f16.f32	%h0, %f1;
+	mov.b16		%h1, 0;
+	mov.b32		%r8, {%h0, %h1};
+	mov.u32		%r9, 0;
+	mul.wide.u32	%rd3, %r5, 16;
+	add.u64		%rd3, %rd3, %rd5;
+	st.global.v4.b32	[%rd3], {%r8, %r9, %r9, %r9};
+$P_exit:
+	ret;
+}

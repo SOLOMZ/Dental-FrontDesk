@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+tests/docs/** binary
+*.dbk binary
+*.dlm binary
+*.dnet binary
+third_party/** linguist-vendored
+knowledge/** linguist-documentation

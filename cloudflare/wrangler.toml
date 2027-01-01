@@ -1,0 +1,33 @@
+# wrangler.toml - Cloudflare Email Routing worker (zero-knowledge inbox buffer)
+#
+# Deploy:
+#   1. cd cloudflare && wrangler login
+#   2. wrangler r2 bucket create fd-inbox          (or via dashboard)
+#   3. python ../tools/mail_sync.py --key ../inbox_private.pem keygen
+#      (prints the RECIPIENT_PUBLIC_KEY_B64 value; a key file from before is
+#      kept and gets the quantum-safe key added)
+#   4. keep a copy of inbox_private.pem away from this computer
+#   5. wrangler secret put RECIPIENT_PUBLIC_KEY_B64
+#      wrangler secret put SYNC_TOKEN        (openssl rand -hex 32)
+#   6. wrangler deploy
+#   7. Cloudflare dashboard -> Email -> Routing -> your domain:
+#      add a Catch-all (or targeted) rule with action "Send to Worker"
+#      and select this worker.
+#   8. R2 bucket -> Settings -> Lifecycle rule: expire pending/ after 14-30
+#      days (safety net if the local machine is decommissioned).
+
+name = "fd-email-inbox"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["webcrypto_modern_algorithms"] # ML-KEM-768
+
+[[r2_buckets]]
+binding = "INBOX_BUCKET"
+bucket_name = "fd-inbox"
+
+# Optional hybrid push: route a webhook through cloudflared to your machine.
+# [vars]
+# LOCAL_TUNNEL_WEBHOOK = "https://mailhook.yourdomain.com/ingest"
+
+# Email routing binding is configured in the dashboard (Email -> Routing);
+# the worker's email() handler fires for every routed message.
