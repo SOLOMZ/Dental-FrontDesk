@@ -789,7 +789,7 @@ static void test_net(void) {
 
 static void test_second_copy(void) {
     #define USB "build/run/tui_usb"
-    (void)system("rm -rf " USB);
+    (void)!system("rm -rf " USB);
     keys("arooms<enter><tab><tab>" USB "<^s>");
     CHECK(sees("no such folder") && g_app.active_modal == MODAL_FORM, "a disk that is not there is noticed at once");
     mkdir(USB, 0700);
@@ -805,7 +805,7 @@ static void test_second_copy(void) {
     CHECK(fd_setting_get(g_data.store, "copy_to", v, sizeof(v)) && !v[0], "none any more");
     copy_start(true);
     CHECK(!atomic_load(&g_copy.state), "so none is made");
-    (void)system("rm -rf " USB);
+    (void)!system("rm -rf " USB);
 }
 
 static void test_settings(void) {
