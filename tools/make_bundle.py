@@ -22,6 +22,7 @@ Container layout (little-endian), appended after the launcher image:
     entries: u32 name_len | name ('/' separated) | u64 size | u64 packed size | data
              packed with LZMS by the Compression API of Windows (cabinet.dll),
              so neither side needs a library for it
+    up to 7 zeros, so that a signature, which starts at a multiple of 8, follows at once
     footer (last 16 bytes): u32 magic 'FDB2' | u32 count | u64 blob_offset
 
 Usage: python tools/make_bundle.py   (run via `make bundle`)
@@ -32,6 +33,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,6 +137,25 @@ def load_flags(exe):
     return 0
 
 
+def check_signed(head):
+    """The launcher must find its bundle with a signature behind it too. Tried with one file that is not
+    fd_tui.exe: 9007 says that it was unpacked and the client is missing, 9003 that no bundle was found."""
+    data = lzms(b"x")
+    exe = bytearray(head + struct.pack("<I1sQQ", 1, b"x", 1, len(data)) + data)
+    exe += bytes(-len(exe) % 8) + struct.pack("<IIQ", MAGIC, 1, len(head))
+    signed = exe + bytes(8)
+    pe, = struct.unpack_from("<I", head, 0x3C)
+    struct.pack_into("<II", signed, pe + 24 + 112 + 4 * 8, len(exe), 8)  # directory 4: the signature
+    for what, image in ("unsigned", exe), ("signed", signed):
+        with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as tmp:
+            path = os.path.join(tmp, "try.exe")
+            with open(path, "wb") as f:
+                f.write(image)
+            r = subprocess.run([path], env={**os.environ, "LOCALAPPDATA": tmp}, capture_output=True, text=True)
+        if r.returncode != 9007:
+            sys.exit(f"[bundle] the launcher does not work {what}: {r.returncode} {r.stderr}")
+
+
 def main():
     launcher = os.path.join(ROOT, "build", "fd_launcher.exe")
     if not os.path.isfile(launcher):
@@ -152,6 +173,7 @@ def main():
         head = f.read()
     if load_flags(head) != 0x800:  # LOAD_LIBRARY_SEARCH_SYSTEM32
         sys.exit("[bundle] the launcher would load a DLL that lies beside it: _load_config_used is not in it")
+    check_signed(head)
 
     blob = bytearray()
     manifest = []
@@ -177,6 +199,7 @@ def main():
             blob += struct.pack("<QQ", size, len(data)) + data
             manifest.append((arc, size, len(data)))
 
+    blob += bytes(-(len(head) + len(blob)) % 8)
     footer = struct.pack("<IIQ", MAGIC, len(manifest), len(head))
     with open(OUT, "wb") as f:
         f.write(head)
@@ -196,7 +219,7 @@ def main():
             sizes = struct.unpack("<QQ", f.read(16))
             f.seek(packed, os.SEEK_CUR)
             assert name == arc and sizes == (size, packed), f"entry {i} mismatch"
-        assert f.tell() == os.path.getsize(OUT) - 16, "trailing bytes"
+        assert 0 <= os.path.getsize(OUT) - 16 - f.tell() < 8, "trailing bytes"
 
     total = os.path.getsize(OUT)
     print("[bundle] fd_unified.exe packed and verified:")

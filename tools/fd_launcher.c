@@ -10,7 +10,8 @@
  *                 u64 size, u64 packed_size, the data packed with LZMS
  *                 (the Compression API that is part of Windows)
  *   [footer]      u32 magic 0x32424446 ('FDB2' LE), u32 entry_count,
- *                 u64 blob_offset   (16 bytes, last bytes of the file)
+ *                 u64 blob_offset   (16 bytes, last bytes of the file, or
+ *                 the last before the signature when the file is signed)
  *
  * On run: extracts every entry whose target is missing or different
  * into %LOCALAPPDATA%\fd-unified, then spawns
@@ -112,16 +113,20 @@ int main(int argc, char **argv) {
     snprintf(which, sizeof(which), "%llu %08lx%08lx\n", self_size, fad.ftLastWriteTime.dwHighDateTime,
              fad.ftLastWriteTime.dwLowDateTime);
 
-    /* --- parse footer --- */
+    /* --- parse footer: signing adds the signature behind it and notes in our header where that begins --- */
+    const unsigned char *image = (const unsigned char *)GetModuleHandleA(NULL);
+    const IMAGE_NT_HEADERS64 *nt = (const void *)(image + ((const IMAGE_DOS_HEADER *)image)->e_lfanew);
+    const DWORD signature = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress;
+    const u64 bundle_size = signature ? signature : self_size;
     unsigned char foot[FOOTER_SIZE];
-    if (self_size < FOOTER_SIZE || !read_at(self, self_size - FOOTER_SIZE, foot, FOOTER_SIZE) ||
+    if (bundle_size < FOOTER_SIZE || !read_at(self, bundle_size - FOOTER_SIZE, foot, FOOTER_SIZE) ||
         le(foot, 4) != BUNDLE_MAGIC) {
         fprintf(stderr,
                 "[unified] bad bundle magic - was this exe packed by "
                 "tools/make_bundle.py?\n");
         return 9003;
     }
-    const u64 count = le(foot + 4, 4), end = self_size - FOOTER_SIZE;
+    const u64 count = le(foot + 4, 4), end = bundle_size - FOOTER_SIZE;
     u64 at = le(foot + 8, 8);
     if (at > end || count == 0 || count > 64) {
         fprintf(stderr, "[unified] corrupt bundle footer\n");

@@ -262,12 +262,17 @@ dentharness/build/dentasm.exe: $(wildcard dentharness/src/*) dentharness/config.
 
 # Single distributable exe: static MinGW launcher + embedded client, cygwin
 # runtime, GPU engine, model assets and knowledge index (fd_unified.exe).
+# SIGN is a command that signs the files named after it (docs/development.md): first
+# what goes into the bundle, then the bundle. Empty: nothing is signed.
+SIGN =
 bundle: all dentharness/build/dentasm.exe
 	@echo "== unified single-exe bundle =="
 	@mkdir -p $(BUILD)
 	@env -u TMPDIR PATH="$(dir $(MINGW_CC)):$$PATH" TMP="$$(cygpath -w $(BUILD))" \
 	  "$(MINGW_CC)" -static -O2 -Wall -Wextra -s -o build/fd_launcher.exe tools/fd_launcher.c $(RES) -lcabinet
+	$(if $(SIGN),$(SIGN) fd_tui.exe fd_voice.exe fd_host.exe fd_server.exe fd_chat.exe dentharness/build/dentasm.exe)
 	$(PY) tools/make_bundle.py
+	$(if $(SIGN),$(SIGN) fd_unified.exe)
 	@echo "== bundle ready: fd_unified.exe =="
 
 dist: knowledge/knowledge.db

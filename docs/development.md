@@ -96,6 +96,17 @@ Each new branch, loop or parser gets a `CHECK(...)` in the part of its area. Do 
 `%LOCALAPPDATA%\fd-unified` what is missing or changed, and starts `fd_tui.exe` there with the arguments it got. It
 never falls back to another folder: the records of patients must not end up in two places.
 
+`SIGN` is the command that signs programs, for whoever has a code-signing certificate. It signs our own programs, packs them and
+signs `fd_unified.exe`; what others made (`llm/`, `voice/`, `curl.exe`, `msys-2.0.dll`) stays as it came. With a certificate in
+the Windows store, options with `-` because MSYS2 takes `/fd` for a path:
+
+```bash
+make bundle SIGN='"/c/Program Files (x86)/Windows Kits/10/bin/VERSION/x64/signtool.exe" sign -a -fd SHA256 -tr http://timestamp.digicert.com -td SHA256'
+```
+
+A signature goes behind the bundle, at the end of the file. The launcher therefore looks up in its own header where the signature
+begins; launchers up to release 1.0.1 do not, and no longer start once they are signed.
+
 Four things that were hard to find:
 
 - The MSYS2 runtime takes the folder two above its DLL as the root. `msys-2.0.dll` therefore has to be in `usr\bin` of the
