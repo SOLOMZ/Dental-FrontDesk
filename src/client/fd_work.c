@@ -483,7 +483,9 @@ static void see_pages(const char *os, const char *password, bool all, const FdEy
         free(text.p);
         if (no[0]) break; /* the next page would fare no better */
     }
-    if (no[0] && (strcmp(no, "stopped") == 0 || !why[0])) snprintf(why, cap, "%s", no);
+    if (!no[0]) return;
+    const size_t at = strcmp(no, "stopped") == 0 ? 0 : strlen(why); /* what was missing before is still true */
+    snprintf(why + at, cap - at, at ? "; %s" : "%s", no);
 }
 
 bool fd_work_slow(const FdWork *w, const char *path, const char *password) {
@@ -500,7 +502,7 @@ bool fd_work_slow(const FdWork *w, const char *path, const char *password) {
 }
 
 void fd_work_look(const FdWork *w, const char *path, const char *password, const FdEyes *eyes, FdTokOn on, void *ud) {
-    char real[PATH], os[PATH], err[1600] = "", why[300] = "";
+    char real[PATH], os[PATH], err[1600] = "", why[500] = "";
     struct stat sb;
     FdStr file = { 0 }, sheets = { 0 }, text = { 0 };
     char whole[sizeof(w->said)], words[sizeof(w->said)];
