@@ -906,6 +906,13 @@ static bool left_behind(const char *dir) { /* a recording */
     return system(cmd) == 0;
 }
 
+static void voice_hears(void) { /* a recorder needs a moment before its first sound */
+    for (int i = 0; i < 300 && (g_voice.state == V_START || (g_voice.state == V_REC && !g_voice.level)); i++) {
+        usleep(20000);
+        voice_pump(&g_app);
+    }
+}
+
 static void test_voice(void) {
     static const char *const SAID[] = {
         SSE("{\"type\":\"transcript.text.delta\",\"delta\":\"Call Mrs\"}")
@@ -934,12 +941,12 @@ static void test_voice(void) {
     keys("<^u><esc><f1>a");
     keys("Clinical note<enter>");
     keys("#1001<tab><tab>Now: <^r>");
-    for (int i = 0; i < 300 && g_voice.state == V_START; i++) { usleep(20000); voice_pump(&g_app); }
+    voice_hears();
     keys("<enter>");
     CHECK(settle(NULL) && g_app.active_modal == MODAL_FORM &&
           strcmp(g_form.f[g_form.cur].val, "Now: Order gloves.") == 0, "into the line of a form as well");
     keys("<esc>f<^r>");
-    for (int i = 0; i < 300 && g_voice.state == V_START; i++) { usleep(20000); voice_pump(&g_app); }
+    voice_hears();
     keys("<^r>");
     CHECK(settle(NULL) && strcmp(g_tab.find, "Doe") == 0, "a search loses the full stop");
     waitpid(p, &st, 0);
@@ -948,9 +955,9 @@ static void test_voice(void) {
     keys("<esc>");
     CHECK(g_voice.state == V_OFF && g_app.active_view == VIEW_TODAY_BOARD, "Esc drops it");
     voice_gone(false); /* a new one reads the environment afresh */
-    setenv("FD_VOICE_RECORD", "head -c 64000 /dev/zero", 1);
+    setenv("FD_VOICE_RECORD", "head -c 64000 /dev/urandom", 1);
     keys("<^r>");
-    for (int i = 0; i < 300 && g_voice.state == V_START; i++) { usleep(20000); voice_pump(&g_app); }
+    voice_hears();
     keys("<^r>");
     CHECK(settle(NULL) && sees("cannot connect"), "no service: it says so");
     voice_gone(false);

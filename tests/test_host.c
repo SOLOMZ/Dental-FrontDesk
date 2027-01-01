@@ -180,7 +180,7 @@ static void test_serve(void) {
     CHECK(has(ask(cmd), " 411"), "a length is needed");
     CHECK(close(open(DIR "/big", O_WRONLY | O_CREAT, 0600)) == 0 && truncate(DIR "/big", 9000000) == 0, "a big file, all hole");
     snprintf(cmd, sizeof(cmd), "%s --data-binary @" DIR "/big " AT FD_HOST_CHAT, auth);
-    CHECK(has(ask(cmd), " 413"), "eight megabytes are enough");
+    CHECK(has(ask(cmd), " 413") && unlink(DIR "/big") == 0, "eight megabytes are enough"); /* not every disk has holes */
     snprintf(cmd, sizeof(cmd), "%s -d 'file=x' " AT FD_HOST_SPEECH, auth);
     CHECK(has(ask(cmd), " 400"), "speech without a recording");
     CHECK(system("curl -s --max-time 2 http://127.0.0.1:" PORT "/hello > /dev/null") != 0, "nothing without encryption");
