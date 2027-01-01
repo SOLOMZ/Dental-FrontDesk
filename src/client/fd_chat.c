@@ -201,7 +201,7 @@ static FdStatus slot(FdStore *store, Appointment a, char *err, size_t cap) {
     }
     char at[16], then[48] = "";
     if (st == FD_OK && hits == 0 && a.end_utc <= day_end)
-        snprintf(then, sizeof(then), "; next free that day: %s", fd_local_fmt(a.start_utc, "%H:%M", at, sizeof(at)));
+        snprintf(then, sizeof(then), ", next free that day: %s", fd_local_fmt(a.start_utc, "%H:%M", at, sizeof(at)));
     snprintf(err, cap, "REFUSED: %s %u is taken then by appointment #%lld%s", chair ? "operatory" : "provider",
              chair ? a.operatory_id : a.provider_id, who, then);
     return chair ? FD_ERR_CHAIR_CONFLICT : FD_ERR_PROVIDER_OVERLAP;

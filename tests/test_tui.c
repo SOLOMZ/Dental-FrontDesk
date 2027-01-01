@@ -1812,6 +1812,12 @@ static void test_arabic(void) {
           "a message with a number in it is translated");
     CHECK(strcmp(fd_say("Gloves: LOW, 3 box left, order 9; Masks OUT", b, sizeof(b)),
                  "Gloves: قليل، بقي 3 box، اطلب 9؛ Masks: نفد") == 0, "and so is a list of them");
+    static const char TAKEN[] = "REFUSED: operatory 1 is taken then by appointment #4, next free that day: 12:00";
+    CHECK(strcmp(fd_say(TAKEN + 9, b, sizeof(b)),
+                 "الغرفة 1: الوقت محجوز للموعد #4، أول وقت متاح ذلك اليوم: 12:00") == 0 &&
+              strcmp(fd_say(TAKEN, b, sizeof(b)),
+                     "مرفوض: الغرفة 1: الوقت محجوز للموعد #4، أول وقت متاح ذلك اليوم: 12:00") == 0,
+          "a refusal is translated with its tag, and as a form shows it, without");
 
     keys("ى"); /* the key N */
     CHECK(g_app.active_modal == MODAL_FORM && strcmp(g_form.op, "add_patient") == 0,
@@ -1826,6 +1832,10 @@ static void test_arabic(void) {
           "the key B, which writes two letters");
     keys("محمد");
     CHECK(sees(ar("محمد، علي")), "a patient is found by an Arabic name");
+    char k[200];
+    snprintf(k, sizeof(k), "<^u>#1002<tab><^u>%s<tab><^u>09:15<tab><^u>2<^s>", g_day);
+    keys(k);
+    CHECK(sees(ar("الوقت محجوز للموعد")) && !sees("is taken"), "a taken room is refused in Arabic");
     keys("<esc><f3>");
     const fd_utc_t day = g_data.day0;
     keys("<left>");

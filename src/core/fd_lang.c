@@ -72,6 +72,11 @@ const char *fd_say(const char *msg, char *out, size_t cap) {
     if (!fd_arabic || !msg[0]) return msg;
     const char *ar = find(msg);
     if (ar) return ar;
+    if (strncmp(msg, "REFUSED: ", 9) == 0) { /* the forms show what follows alone: it has a pattern of its own */
+        char why[300];
+        snprintf(out, cap, T("REFUSED: %s"), fd_say(msg + 9, why, sizeof(why)));
+        return out;
+    }
     Cap best[CAPS], c[CAPS];
     bool semis = false;
     size_t most = 3; /* letters of the pattern itself; fewer would fit anything */
