@@ -173,6 +173,12 @@ where you expected `change file` means that it took the wrong one.
 
 The agent cannot write there.
 
+### At a set time
+
+An [automated task](user-guide.md#automated-tasks) is such a line with a time. When it comes, it is as if somebody typed
+it then, in a conversation of its own: the same model, the same rules for what it sees and what it asks, the same audit
+log. `/resume` goes back to what you talked about before. Only people set these tasks; the agent has no call for it.
+
 ## Helpers
 
 For a job with several parts the model can call `split` with 2 to 8 questions. Each goes to a

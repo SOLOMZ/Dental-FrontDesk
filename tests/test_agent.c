@@ -1389,6 +1389,23 @@ static void test_cfg(void) {
           !has(err, "config file"), "multi-line body reaches curl whole");
 }
 
+/* Nobody is there to choose another model. */
+static void test_second(void) {
+    printf("-- the model that is asked when the first does not answer --\n");
+    FdStore *s = fd_store_sqlite_open(":memory:");
+    FdChatLlm a, b;
+    fd_chat_llm_resolve("lmstudio:one", &a);
+    CHECK(!fd_agent_second(s, &a, &b), "there is none yet");
+    const char *const USED[] = { "https://api.openai.com/v1/chat/completions gpt-4o-mini", "http://127.0.0.1:1234/v1/chat/completions one",
+        FD_LLM_URL " C:/no such folder/model.gguf", "http://127.0.0.1:11434/v1/chat/completions two", "http://127.0.0.1:8080/v1/chat/completions three" };
+    for (int i = 0; i < 5; i++) for (int k = i; k < 5; k++) fd_used_add(s, USED[i]);
+    fd_used_add(s, USED[4]);
+    fd_used_add(s, USED[4]);
+    CHECK(fd_agent_second(s, &a, &b) && strcmp(b.model, "three") == 0 && strstr(b.url, ":8080/") && !b.anthropic,
+          "the one used most, but no outside one, not the first again, and no file that is gone");
+    fd_store_close(s);
+}
+
 /* ---- an outside model: names and visit times, and nothing else ---- */
 
 static const char *told(FdAgent *a) { /* the newest message that it gets */
@@ -1836,6 +1853,7 @@ int test_agent(void) {
     test_stream();
     test_llm();
     test_cfg();
+    test_second();
     test_outside();
     test_thoughts();
     fd_store_close(g_s);

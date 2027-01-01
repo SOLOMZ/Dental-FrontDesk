@@ -9,6 +9,7 @@ static bool form_local(TuiApp *app, TuiForm *m, char *res, size_t cap) {
     if (strstr(VAULT, m->op)) return vault_form(app, m, res, cap);
     if (strcmp(m->op, "!text") == 0 || strcmp(m->op, "!check") == 0) return res[0] = '\0', send_go(m, res, cap);
     if (strcmp(m->op, "!answer") == 0) return answer_save(m, res, cap);
+    if (strcmp(m->op, "!auto") == 0) return auto_save(m, res, cap);
     if (strcmp(m->op, "!nuke") == 0) return nuke_go(app, m, res, cap);
     if (strcmp(m->op, "!backup") == 0) return backup_go(app, m, res, cap);
     if (strcmp(m->op, "!pack") == 0 || strcmp(m->op, "!packkey") == 0 || strcmp(m->op, "!unpack") == 0 ||
@@ -138,7 +139,7 @@ static bool form_warn(TuiForm *m) {
     }
     Patient p;
     size_t n = 0;
-    if (date[0] && !(m->edit && strcmp(date, was) == 0) && fd_local_utc(date, hm) < g_data.now_utc)
+    if (date[0] && strcmp(m->op, "!auto") != 0 && !(m->edit && strcmp(date, was) == 0) && fd_local_utc(date, hm) < g_data.now_utc)
         snprintf(m->msg, sizeof(m->msg), "%s", T("That time has already passed."));
     else if (strcmp(m->op, "add_patient") == 0 &&
              fd_patient_find(g_data.store, name, true, &p, 1, &n) == FD_OK && n)

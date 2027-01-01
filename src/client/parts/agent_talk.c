@@ -381,7 +381,7 @@ bool fd_agent_add(FdAgent *a, const char *text) {
  * talk does not begin like that (a new one, a summary, another program's), all goes anew. */
 void fd_agent_keep(FdAgent *a) {
     FdStr t = { 0 };
-    char at[120] = "", key[40], sum[65] = "", now[65] = "";
+    char at[120] = "", key[40], sum[65] = "", now[65] = "", model[600];
     size_t n = 0;
     int parts = 0;
     if (a->state != FD_AGENT_IDLE || a->failed || !a->msgs.n || a->msgs.oom || a->secret) return;
@@ -408,6 +408,7 @@ void fd_agent_keep(FdAgent *a) {
         snprintf(at, sizeof(at), "%zu %d %s", a->msgs.n, parts, now);
         fd_setting_set(a->store, "last_talk_at", at);
         fd_setting_set(a->store, "last_talk", t.p);
+        fd_used_add(a->store, used_name(&a->cfg.llm, model, sizeof(model)));
         (void)fd_txn_commit(a->store);
     }
     free(t.p);

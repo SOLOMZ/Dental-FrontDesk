@@ -333,6 +333,13 @@ static const char *const MIGRATE[] = {
     "ALTER TABLE staff ADD COLUMN phone_key TEXT NOT NULL DEFAULT '';"
     "ALTER TABLE staff ADD COLUMN phone_step INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE patients ADD COLUMN text_ok INTEGER NOT NULL DEFAULT 0;",
+    /* What the agent does at a set time. due_utc 0 = not again; every = days until the next time, 0 = once. */
+    "CREATE TABLE auto_tasks(auto_id INTEGER PRIMARY KEY,"
+    " what TEXT NOT NULL CHECK(what<>''), due_utc INTEGER NOT NULL,"
+    " minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 720),"
+    " every INTEGER NOT NULL CHECK(every IN(0,1,7)),"
+    " ran_utc INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '',"
+    " said TEXT NOT NULL DEFAULT '') STRICT;",
 };
 #define SCHEMA_VERSION ((int)(sizeof(MIGRATE) / sizeof(MIGRATE[0])))
 

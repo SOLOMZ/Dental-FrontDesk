@@ -186,6 +186,21 @@ static void add_copy(Queue *q, FdStore *s, fd_utc_t now) {
         add(q, EXC_COPY, 0, now, 0, "the copy on another disk is %lld days old: is it connected?", (now - at) / 86400);
 }
 
+/* Nobody may have been there when it ran. */
+static void add_auto(Queue *q, FdStore *s, fd_utc_t now) {
+    FdAuto t[64];
+    size_t n = 0;
+    if (fd_auto_list(s, t, 64, &n) != FD_OK) return;
+    for (size_t i = 0; i < n; i++) {
+        const bool asks = strcmp(t[i].state, "asks") == 0; /* over the weekend, too */
+        const char *const say = asks ? "the agent waits for your OK: %.50s"
+            : strcmp(t[i].state, "failed") == 0 ? "automated task, not done: %.50s"
+            : strcmp(t[i].state, "time up") == 0 ? "automated task, its time was over: %.50s"
+            : strcmp(t[i].state, "missed") == 0 ? "automated task, never begun: %.50s" : NULL;
+        if (say && t[i].ran_utc > now - (asks ? 7 : 1) * 86400) add(q, EXC_AUTO, t[i].auto_id, t[i].ran_utc, 0, say, t[i].what);
+    }
+}
+
 FdStatus fd_build_morning_queue(FdStore *store, fd_utc_t now, FdExceptionItem *out, size_t cap, size_t *n) {
     enum { VISITS = 4096, REFERRALS = 512 }; /* of 15 days: more than 8 rooms can hold */
     Queue q = { out, cap, n };
@@ -232,5 +247,6 @@ FdStatus fd_build_morning_queue(FdStore *store, fd_utc_t now, FdExceptionItem *o
     const int low = fd_stock_summary(store, stock, sizeof(stock));
     if (low > 0) add(&q, EXC_STOCK, low, now, 0, "%s", stock);
     add_copy(&q, store, now);
+    add_auto(&q, store, now);
     return FD_OK;
 }

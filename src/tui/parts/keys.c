@@ -28,6 +28,9 @@ static void action_open_alert(TuiApp *app) {
     } else if (e.kind == EXC_STOCK) {
         g_data.stock_sel[0] = '\0'; /* the most urgent is on top */
         tui_set_view(app, VIEW_STOCK);
+    } else if (e.kind == EXC_AUTO) {
+        if (g_agent.state == FD_AGENT_CONFIRM) tui_set_view(app, VIEW_CHAT);
+        else auto_menu(app);
     } else if (e.kind == EXC_REFERRAL_STALLED) {
         tui_set_view(app, VIEW_REFERRALS);
         for (size_t i = 0; i < g_data.ref_count; i++)
@@ -79,7 +82,8 @@ static const char *const HELP[] = { N_(
     "  Agent       just write, Enter sends it; /1 to /6 are ready-made tasks. Esc stops\n"
     "              an answer, or leaves the line: then I to write, O settings, T thoughts.\n"
     "              Y accepts or N denies the changes it shows. @ and a path in a message\n"
-    "              lets it read and change that file or folder, F opens one for good\n"
+    "              lets it read and change that file or folder, F opens one for good.\n"
+    "              A, then Automated tasks: it works at a time that you set\n"
     "  Companion   E chooses her name, clothes and colours\n"
     "  Settings    Up, Down choose, Left, Right change a colour, Enter opens the rest\n"
     "\n"), N_(

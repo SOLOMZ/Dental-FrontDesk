@@ -179,7 +179,7 @@ static bool run_query(FdAgent *a, const JNode *input, char *out, size_t cap) {
         static _Thread_local FdExceptionItem it[64]; /* helpers look too */
         static const char *const KIND[EXC_KIND_COUNT] = {
             "insurance_unverified", "verification_stale", "preauth_pending",
-            "referral_stalled", "stock", "backup" };
+            "referral_stalled", "stock", "backup", "automated_task" };
         size_t n = 0, w = 0;
         FdStatus st = fd_build_morning_queue(a->store, (fd_utc_t)time(NULL), it, 64, &n);
         out[0] = '\0';

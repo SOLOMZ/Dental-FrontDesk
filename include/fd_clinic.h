@@ -56,6 +56,10 @@ FdStatus fd_store_rows(FdStore *store, const char *sql, const char *find,
 bool fd_setting_get(FdStore *store, const char *key, char *out, size_t cap);
 void fd_setting_set(FdStore *store, const char *key, const char *val);
 
+/* How often people here asked each model; the nth in that order, from 0. */
+void fd_used_add(FdStore *store, const char *model);
+bool fd_used_most(FdStore *store, int nth, char *out, size_t cap);
+
 /* Patients by name (exact, or part of it ignoring case), phone or id. */
 FdStatus fd_patient_find(FdStore *store, const char *text, bool exact,
                          Patient *out, size_t cap, size_t *n);
@@ -80,6 +84,30 @@ FdStatus fd_stock_list(FdStore *store, bool alerts, FdStockItem *out,
 int  fd_stock_summary(FdStore *store, char *out, size_t cap);
 /* "Gloves M: 3 box left. LOW, ..."; false and similar names if not stocked. */
 bool fd_stock_line(FdStore *store, const char *item, char *out, size_t cap);
+
+/* ---- automated tasks ---------------------------------------------------
+ * What the agent is to do at a set time, as if somebody typed it then: src/tui/parts/auto.c. */
+typedef struct {
+    fd_id_t  auto_id;
+    char     what[256];
+    fd_utc_t due_utc;   /* the next time, 0 = not again */
+    int      minutes;   /* as long as it may take; after that it does not begin any more either */
+    int      every;     /* days until the next time: 0 = once, 1, 7 */
+    fd_utc_t ran_utc;   /* the last time */
+    char     state[16]; /* and what came of it: started, asks, done, stopped, time up, failed, missed */
+} FdAuto;
+/* A new one with number 0. The rest of an old one stays as it is. */
+FdStatus fd_auto_save(FdStore *store, const FdAuto *t);
+FdStatus fd_auto_delete(FdStore *store, fd_id_t id);
+/* What is due next comes first. */
+FdStatus fd_auto_list(FdStore *store, FdAuto *out, size_t cap, size_t *n);
+/* After now, at the same time of the day as due. 0 = not again. */
+fd_utc_t fd_auto_next(fd_utc_t due, int every, fd_utc_t now);
+/* One that is due, for this program alone; out has the time that it was meant for. What could not begin
+ * while there was time is entered as missed. */
+bool     fd_auto_take(FdStore *store, fd_utc_t now, FdAuto *out);
+void     fd_auto_end(FdStore *store, fd_id_t id, const char *state, const char *said);
+void     fd_auto_said(FdStore *store, fd_id_t id, char *out, size_t cap); /* the last answer */
 
 /* Who a booking goes to when nobody is named: the first provider, else 1. */
 int fd_default_provider(FdStore *store);

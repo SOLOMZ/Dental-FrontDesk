@@ -132,6 +132,7 @@ They are in the clinic's file, table `settings`, and are changed on the tab `F11
 | `folder_N`, `folders_upto` | what the agent may open | nothing |
 | `sms_...`, `ins_...`, `npi` | accounts for messages and insurers | not connected |
 | `last_talk`, `last_talk_at` | the last conversation, for `/resume` | |
+| `llm_used ...` | how often each model answered a person; for [automated tasks](user-guide.md#automated-tasks) | |
 | `nopin`, `demo` | sign-in skipped at the first start; a made-up clinic | |
 
 ## States
@@ -160,6 +161,7 @@ What puts a line on `F2`; the rule is `fd_build_morning_queue`.
 | referral | nobody reacted for 5 days; a text on day 5, a call on day 7, at risk on day 14 (urgent: day 7) |
 | stock | nothing left, less than the visits of the next 14 days need, at the reorder level, expired or within 30 days |
 | Backup | no second copy, on the same disk as the clinic, or older than 3 days |
+| Agent | an automated task waits for your OK, or was not done in the last 24 hours |
 
 ## The database
 
@@ -178,6 +180,7 @@ clinic tables below it and `MIGRATE` in `src/storage/sqlite_store.c`.
 | `inventory`, `stock_moves`, `stock_kits` | what is on the shelf, every change of it (written by triggers), what a procedure uses; view `stock_status` |
 | `providers` | a dentist, hygienist ... |
 | `outbox_jobs` | a message or insurance check that waits |
+| `auto_tasks` | what the agent does at a set time, when next, and how it went the last time |
 | `staff` | a sign-in: initials, PIN as a hash, the phone's key. The agent cannot read it |
 | `audit_log` | who did what and when, each entry with the hash of the one before |
 | `patient_flags` | whether there is a phone, birth date, allergy, without saying which: for the agent |

@@ -245,6 +245,18 @@ void fd_setting_set(FdStore *store, const char *key, const char *val) {
                         "settings.v IS NOT excluded.v", BINDS(FD_S("k", key), FD_S("v", val)), NULL, NULL, 0);
 }
 
+void fd_used_add(FdStore *store, const char *model) {
+    (void)fd_store_exec(store, "INSERT INTO settings VALUES('llm_used '||:m,'1') ON CONFLICT(k) DO UPDATE SET "
+                        "v=CAST(CAST(v AS INTEGER)+1 AS TEXT)", BINDS(FD_S("m", model)), NULL, NULL, 0);
+}
+
+bool fd_used_most(FdStore *store, int nth, char *out, size_t cap) {
+    char n[16];
+    snprintf(n, sizeof(n), "%d", nth);
+    return ask(store->db, "SELECT substr(k,10) FROM settings WHERE k GLOB 'llm_used *' ORDER BY CAST(v AS INTEGER) DESC,k "
+               "LIMIT 1 OFFSET CAST(?1 AS INTEGER)", n, out, cap);
+}
+
 bool fd_llm_cache_get(FdStore *store, const char *key, char *out, size_t cap) {
     return ask(store->db, "SELECT resp FROM llm_cache WHERE k=?1 AND ts>unixepoch()-86400", key, out, cap);
 }

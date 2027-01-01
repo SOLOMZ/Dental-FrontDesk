@@ -95,6 +95,7 @@ static const struct { const char *label, *op, *spec; char on; } ACT[] = {
       "provider_id name role=dentist/hygienist/assistant/specialist/desk", 0 },
     { "Lists: patients, tasks, recalls, claims, money ...", ">lists", "", 0 },
     { "Ready-made tasks for the agent", ">task", "", 0 },
+    { "Automated tasks: the agent works at a set time", ">auto", "", 0 },
     { "Folders and files the agent may use", ">folders", "", 0 },
     { "Sign-in: add a person or reset a PIN", "!staff", "initials pin pin2", 0 },
     { "Sign-in: remove a person", "!unstaff", "initials", 0 },
@@ -303,6 +304,7 @@ static void lists_menu(TuiApp *app) {
 }
 
 static void vault_menu(TuiApp *app);
+static void auto_menu(TuiApp *app);
 static void copy_start(bool say);
 
 /* What the open form of an action begins with: the values there are, and what to know first. */
@@ -402,7 +404,7 @@ static void act_run(TuiApp *app, int i) {
     static const struct { const char *op; void (*open)(TuiApp *app); } OPEN[] = {
         { ">lists", lists_menu }, { ">task", task_menu }, { ">folders", folders_menu }, { ">lock", lock_screen },
         { ">phone", phone_form }, { ">net", net_switch }, { ">vault", vault_menu }, { ">lang", lang_menu },
-        { ">agent", chat_config_open } };
+        { ">agent", chat_config_open }, { ">auto", auto_menu } };
     for (size_t k = 0; k < sizeof(OPEN) / sizeof(OPEN[0]); k++)
         if (strcmp(op, OPEN[k].op) == 0) { OPEN[k].open(app); return; }
     if (strcmp(op, ">backup") == 0) {

@@ -20,7 +20,7 @@ static const Row SET_ROW[] = {
     { 'c', N_("Frames"), "", C_LINE },
     { 'a', NULL, ">lang", 0 }, { 'b', N_("Companion: how she looks"), "", 0 },
     { 'h', N_("The agent"), "", 0 },
-    { 'a', NULL, ">agent", 0 }, { 'a', NULL, ">folders", 0 },
+    { 'a', NULL, ">agent", 0 }, { 'a', NULL, ">folders", 0 }, { 'a', NULL, ">auto", 0 },
     { 'h', N_("Services outside"), "", 0 },
     { 'a', NULL, "!sms", 0 }, { 'a', NULL, "!ins", 0 }, { 'a', NULL, ">net", 0 },
     { 'h', N_("Safety and copies"), "", 0 },
@@ -67,6 +67,7 @@ static const char *row_value(const Row *o, char *v, size_t cap) {
     if (strcmp(o->op, "!staff") == 0) { fd_staff_list(s, v, cap); return v; }
     if (strcmp(o->op, ">lang") == 0) return fd_arabic ? "العربية" : "English";
     if (strcmp(o->op, ">agent") == 0) return g_agent.cfg.llm.model;
+    if (strcmp(o->op, ">auto") == 0) return auto_value(v, cap);
     if (strcmp(o->op, ">net") == 0) return fd_offline() ? T("disconnected") : T("connected");
     const bool on = strcmp(o->op, ">phone") == 0 ? s->user[0] && fd_staff_second(s, s->user)
                     : strcmp(o->op, "!sms") == 0 ? sms_ready() : strcmp(o->op, "!ins") == 0 ? ins_ready()

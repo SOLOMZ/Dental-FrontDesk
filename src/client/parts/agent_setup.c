@@ -158,6 +158,35 @@ bool fd_agent_price(const FdChatLlm *llm, double *in, double *cached, double *ou
     return false;
 }
 
+static const char *used_name(const FdChatLlm *l, char *b, size_t cap) { /* an address has no blanks */
+    snprintf(b, cap, "%s %s", l->url, fd_llm_is(l) ? l->file : l->model);
+    return b;
+}
+
+bool fd_agent_second(FdStore *store, const FdChatLlm *first, FdChatLlm *out) {
+    char was[700], name[700];
+    (void)used_name(first, was, sizeof(was));
+    for (int i = 0; fd_used_most(store, i, name, sizeof(name)); i++) {
+        char *const rest = strchr(name, ' ');
+        struct stat sb;
+        FdChatLlm l;
+        if (!rest || strcmp(name, was) == 0) continue;
+        *rest = '\0';
+        if (fd_chat_llm_resolve(name, &l) != FD_OK) continue;
+        *out = *first; /* how long it may take, and what the clinic's other computer is called */
+        out->anthropic = l.anthropic;
+        out->pin[0] = '\0';
+        snprintf(out->url, sizeof(out->url), "%s", l.url);
+        if (fd_llm_is(out)) {
+            snprintf(out->file, sizeof(out->file), "%.*s", (int)sizeof(out->file) - 1, rest + 1);
+            fd_llm_name(out);
+        } else snprintf(out->model, sizeof(out->model), "%.*s", (int)sizeof(out->model) - 1, rest + 1);
+        fd_chat_env_key(out);
+        if (fd_chat_llm_is_local(out) && (!fd_llm_is(out) || !out->file[0] || stat(out->file, &sb) == 0)) return true;
+    }
+    return false;
+}
+
 void fd_agent_cfg_load(FdStore *store, const char *spec, FdAgentCfg *c) {
     char v[256];
     memset(c, 0, sizeof(*c));

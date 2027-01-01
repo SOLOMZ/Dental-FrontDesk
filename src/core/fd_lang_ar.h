@@ -295,6 +295,42 @@ static const char *const AR[][2] = {
     { "Reading a scan, %d of %d pages", "قراءة مستند ممسوح ضوئيًا، %d من %d صفحة" },
     { "Reading a picture", "قراءة صورة" },
     { "Ready-made tasks for the agent", "مهام جاهزة للمساعد" },
+    { "Automated tasks: the agent works at a set time", "مهام تلقائية: المساعد يعمل في وقت محدد" },
+    { "Automated tasks", "المهام التلقائية" },
+    { "New automated task", "مهمة تلقائية جديدة" },
+    { "Change the automated task", "تعديل المهمة التلقائية" },
+    { "Automated task: %s", "مهمة تلقائية: %s" },
+    { "An automated task has begun", "بدأت مهمة تلقائية" },
+    { "The automated task is done: C shows it", "انتهت المهمة التلقائية: C يعرضها" },
+    { "The automated task was not finished: C shows why", "لم تكتمل المهمة التلقائية: C يعرض السبب" },
+    { "Asked instead: %.60s", "سُئل بدلًا منه: %.60s" },
+    { "Change it", "تعديلها" },
+    { "Delete it", "حذفها" },
+    { "What came of it", "ما نتج عنها" },
+    { "It could not be deleted", "تعذر حذفها" },
+    { "%.60s does it then, if FrontDesk is open; the screen may be locked.",
+      "ينفذها %.60s في ذلك الوقت إن كان FrontDesk مفتوحًا، ولو كانت الشاشة مقفلة." },
+    { "Changes wait for your OK.", "وتنتظر التغييرات موافقتك." },
+    { "Autopilot is on: it makes changes without asking!", "التشغيل الذاتي مفعّل: يجري التغييرات دون أن يسأل!" },
+    { "There is no ready-made task of that name", "لا توجد مهمة جاهزة بهذا الاسم" },
+    { "1 to 720 minutes", "من 1 إلى 720 دقيقة" },
+    { "There is no such time on that day", "لا يوجد هذا الوقت في ذلك اليوم" },
+    { "once", "مرة واحدة" },
+    { "daily", "يوميًا" },
+    { "weekly", "أسبوعيًا" },
+    { "begun", "بدأت" },
+    { "waits for your OK", "تنتظر موافقتك" },
+    { "its time was over", "انتهى وقتها" },
+    { "never begun", "لم تبدأ" },
+    { "the agent waits for your OK: %.50s", "المساعد ينتظر موافقتك: %.50s" },
+    { "automated task, not done: %.50s", "مهمة تلقائية لم تتم: %.50s" },
+    { "automated task, its time was over: %.50s", "مهمة تلقائية انتهى وقتها: %.50s" },
+    { "automated task, never begun: %.50s", "مهمة تلقائية لم تبدأ: %.50s" },
+    { "What to do", "المطلوب" },
+    { "in your own words, or a ready-made task like /morning", "بكلماتك، أو مهمة جاهزة مثل /morning" },
+    { "1 to 720: then it is stopped, and if it could not begin by then it does not",
+      "من 1 إلى 720: بعدها تتوقف، وإن لم تستطع أن تبدأ حتى ذلك الحين فلن تبدأ" },
+    { "Repeat", "التكرار" },
     { "The X-ray could not be copied to the patient's folder", "تعذر نسخ الأشعة إلى مجلد المريض" },
     { "File", "الملف" },
     { "its path, or drag the file into this window", "مساره، أو اسحب الملف إلى هذه النافذة" },
@@ -810,7 +846,8 @@ static const char *const AR[][2] = {
         "  Agent       just write, Enter sends it; /1 to /6 are ready-made tasks. Esc stops\n"
         "              an answer, or leaves the line: then I to write, O settings, T thoughts.\n"
         "              Y accepts or N denies the changes it shows. @ and a path in a message\n"
-        "              lets it read and change that file or folder, F opens one for good\n"
+        "              lets it read and change that file or folder, F opens one for good.\n"
+        "              A, then Automated tasks: it works at a time that you set\n"
         "  Companion   E chooses her name, clothes and colours\n"
         "  Settings    Up, Down choose, Left, Right change a colour, Enter opens the rest\n\n", "الصفحات الأخرى\n  التنبيهات   Enter يفتح ما يخصه التنبيه\n"
         "  الإحالات      Enter يسجل ما حدث بعد ذلك\n"
@@ -819,7 +856,8 @@ static const char *const AR[][2] = {
         "  المساعد     اكتب ثم Enter للإرسال؛ ومن /1 إلى /6 مهام جاهزة. Esc يوقف الإجابة،\n"
         "              أو يترك السطر: بعده I للكتابة، O إعدادات، T الأفكار.\n"
         "              Y يقبل أو N يرفض ما يعرضه من تغييرات. @ ثم مسار في رسالة يتيح له\n"
-        "              قراءة ذلك الملف أو المجلد وتغييره، و F يفتحه بصورة دائمة\n"
+        "              قراءة ذلك الملف أو المجلد وتغييره، و F يفتحه بصورة دائمة.\n"
+        "              A ثم المهام التلقائية: يعمل في وقت تحدده أنت\n"
         "  الرفيق      E لاختيار الاسم والملابس والألوان\n"
         "  الإعدادات   ↑ ↓ للاختيار، → ← لتغيير لون، Enter يفتح الباقي\n\n" },
     { "IN A FORM\n  Up, Down, Tab   move between lines  Left, Right   change a date, time,\n"

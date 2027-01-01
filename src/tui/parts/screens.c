@@ -303,7 +303,7 @@ static const char *touch_label(const char *action) {
 
 static void draw_main_exceptions(TuiRenderer *r, TuiApp *app, int x0, int w, int y0, int h) {
     static const char *const KIND[EXC_KIND_COUNT] = { "Insurance", "Re-verify",
-        "Pre-auth", "Referral", "Stock", "Backup" };
+        "Pre-auth", "Referral", "Stock", "Backup", "Agent" };
     if (g_data.exc_count == 0)
         draw_text(r, y0 + 1, x0 + 2, "All clear: nothing needs attention.", COL_OK_FG, BG_DEFAULT, 0, w);
     for (size_t i = list_start(g_data.exc_count, app->scroll_offset, rows_left(h)), row = 0;
@@ -315,7 +315,7 @@ static void draw_main_exceptions(TuiRenderer *r, TuiApp *app, int x0, int w, int
         const unsigned at = sel ? ATTR_BOLD : 0;
         draw_text(r, y, x0 + 2, KIND[e->kind],
                   e->kind == EXC_PREAUTH_PENDING ? COL_DANGER_FG : COL_WARN_FG, bg, ATTR_BOLD, 10);
-        if (e->kind == EXC_STOCK || e->kind == EXC_COPY) {
+        if (e->kind == EXC_STOCK || e->kind == EXC_COPY || e->kind == EXC_AUTO) {
             char say[300];
             draw_text(r, y, x0 + 13, fd_say(e->label, say, sizeof(say)), COL_TEXT_FG, bg, at, w - 14);
             continue;

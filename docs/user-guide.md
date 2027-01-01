@@ -142,6 +142,20 @@ Write what you want done: [llm-chat.md](llm-chat.md). The companion shows what t
 head tilt = thinking, busy = working, shake = it needs you or has failed, hop = done. `E` on `F8` chooses her name,
 clothes and colours, whether she stands beside the agent, and whether she moves.
 
+### Automated tasks
+
+The agent does something at a time that you set: `A`, *Automated tasks* (or `F11`, *The agent*). Write what you want done
+in your own words, or a ready-made task like `/morning`, then the day, the time, how many minutes it may take, and
+whether it is for once, every day or every week.
+
+- FrontDesk has to be open at that time. The screen may be locked; what was done is shown only after somebody signs in.
+- The model of the agent's settings does it. If that one does not answer, the one used most on the clinic's own
+  computers is asked instead, never a service elsewhere.
+- It begins when the agent has nothing else to do, and not while you are writing to it. Once its minutes are over it is
+  stopped, and what could not begin by then does not begin any more.
+- Changes wait for your `Y`, as long as it takes, unless you have switched on autopilot. `F2` says what waits for you
+  and what did not work out. *What came of it* in the list shows the last answer.
+
 ### F9 Perio
 
 The periodontal chart. `/` picks the patient; the digits enter pocket depths and go on to the next site by themselves, `+`
@@ -196,7 +210,7 @@ In the Outbox (`F5`) `Enter` on a line sends it, or ticks it off when you have c
 | The clinic | rooms (1 to 8), minutes until the screen locks (1 to 60), the folder of the second copy, whether everybody needs the phone to sign in |
 | Who may sign in | add a person or give a new PIN, remove one, a second step with the phone |
 | Colours and language | five themes (dark, light, high contrast, warm, forest), each of ten colours as `RRGGBB`. A colour in which text could not be read any more is refused. Language, and the companion's looks |
-| The agent | model, approval, thinking ([llm-chat.md](llm-chat.md#setup)); the folders and files it may use |
+| The agent | model, approval, thinking ([llm-chat.md](llm-chat.md#setup)); the folders and files it may use; [automated tasks](#automated-tasks) |
 | Services outside | text messages, insurance checks, and the switch that disconnects everything (`Ctrl+X`) |
 | Safety and copies | encryption and recovery code, "Back up now", packed copies ([backup.md](backup.md)), checking the audit log |
 | Danger | deletes all records, with [what guards that](security.md#deleting-everything) |

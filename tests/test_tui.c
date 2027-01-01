@@ -281,6 +281,108 @@ static void test_agent_tab(void) {
     keys("<f1>");
 }
 
+static void auto_wait(void) { /* as the main loop does, which looks once a second */
+    for (int i = 0; i < 150 && !g_auto.t.auto_id; i++, usleep(10000)) auto_tick(&g_app);
+}
+
+static const char *auto_state(void) {
+    static FdAuto t[8];
+    size_t n = 0;
+    return fd_auto_list(g_data.store, t, 8, &n) == FD_OK && n ? t[n - 1].state : "";
+}
+
+static void test_auto(void) {
+    static const char *const CALL[] = { ACT_SSE("+20 100 555 9999"), SAY_SSE("It is changed.") }, *const WORD[] = { SAY_SSE("All is well.") };
+    static const char PHONE[] = "SELECT phone FROM patients WHERE patient_id=1001";
+    static const char *const HALF[] = { SSE("{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}")
+        SSE("{\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Well, let me\"}}") };
+    FdChatLlm *l = &g_agent.cfg.llm, was = *l;
+    char k[200], used[400], talk[400] = "", now[400] = "";
+    int st;
+    l->anthropic = true;
+    l->timeout_s = 20;
+    keys("<f1>aAutomated<enter>");
+    CHECK(sees("New automated task"), "A, Automated tasks");
+    keys("<enter>/nothing<^s>");
+    CHECK(g_app.active_modal == MODAL_FORM && sees("no ready-made task of that name"), "a task that there is not");
+    keys("<^u>call the lab<tab><^u>2020-01-01<^s>");
+    CHECK(g_app.active_modal == MODAL_FORM && sees("already passed"), "once, in the past, is never");
+    snprintf(k, sizeof(k), "<^u>%s<tab><^u>08:15<tab><^u>20<tab><right><^s>", g_day);
+    keys(k);
+    keys("aAutomated<enter>");
+    snprintf(k, sizeof(k), "%s 08:15 daily  call the lab", g_day);
+    CHECK(sees(k), "set for tomorrow, and every day after");
+    keys("2");
+    CHECK(sees("Change it") && !sees("What came of it"), "what can be done with it");
+    keys("1");
+    CHECK(sees("call the lab") && sees("08:15") && sees("20") && sees("daily"), "as it was set");
+    keys("<esc>aAutomated<enter>22");
+    CHECK(strcmp(auto_state(), "") == 0 && !sees("call the lab"), "deleted");
+
+    FdAuto t = { .what = "her number is new", .due_utc = time(NULL) - 5, .minutes = 10 };
+    pid_t p = serve(CALL, 2, false, NULL, l->url, sizeof(l->url));
+    (void)fd_setting_get(g_data.store, "last_talk_at", talk, sizeof(talk));
+    CHECK(fd_auto_save(g_data.store, &t) == FD_OK, "one is due");
+    keys("<f7>she has a");
+    auto_wait();
+    CHECK(!g_auto.t.auto_id, "but not while somebody writes to the agent");
+    keys("<^u><f1><^l>");
+    auto_wait();
+    CHECK(g_chat_busy && g_app.active_modal == MODAL_LOCK_SCREEN && !sees("her number"), "it begins behind the locked screen, which does not say what");
+    CHECK(settle(NULL) && g_agent.state == FD_AGENT_CONFIRM && is(PHONE, "+20 100 555 7777"), "a change waits for a person");
+    g_auto.until = fd_now_ms() - 1;
+    auto_tick(&g_app);
+    auto_tick(&g_app);
+    CHECK(strcmp(auto_state(), "asks") == 0 && g_agent.state == FD_AGENT_CONFIRM, "however long that takes");
+    unlock(&g_app);
+    keys("<f2>");
+    CHECK(sees("the agent waits for your OK: her number is new"), "the alerts say so");
+    keys("<enter>");
+    CHECK(g_app.active_view == VIEW_CHAT && sees("-> +20 100 555 9999"), "Enter there leads to the plan");
+    g_plan_ms = 0;
+    keys("y");
+    CHECK(settle(NULL) && is(PHONE, "+20 100 555 9999") && strcmp(auto_state(), "done") == 0 && !g_auto.t.auto_id, "Y saves it, and it is done");
+    (void)fd_setting_get(g_data.store, "last_talk_at", now, sizeof(now));
+    CHECK(strcmp(now, talk) == 0, "/resume still means what a person talked about");
+    CHECK(served(p), "two questions");
+    keys("<f1>aAutomated<enter>22");
+    CHECK(sees("her number is new") && sees("done") && sees("It is changed."), "what came of it can be read later");
+    keys("<esc>aAutomated<enter>23");
+
+    p = serve(WORD, 1, false, NULL, l->url, sizeof(l->url)); /* this one people used; the one of the settings is not there */
+    snprintf(used, sizeof(used), "%s other-model", l->url);
+    for (int i = 0; i < 9; i++) fd_used_add(g_data.store, used);
+    snprintf(l->url, sizeof(l->url), "http://127.0.0.1:9/v1/messages");
+    t.due_utc = time(NULL) - 5;
+    CHECK(fd_auto_save(g_data.store, &t) == FD_OK, "another one");
+    auto_wait();
+    CHECK(settle(NULL) && strcmp(auto_state(), "done") == 0 && strcmp(l->url, "http://127.0.0.1:9/v1/messages") == 0,
+          "the model used most does it when the chosen one does not answer, and that stays the chosen one");
+    keys("<f7>");
+    CHECK(sees("Asked instead: other-model") && sees("All is well."), "and it is said which");
+    CHECK(served(p), "one question");
+    act("{\"op\":\"update_patient\",\"id\":1001,\"set\":{\"phone\":\"+20 100 555 7777\"}}");
+    keys("<f1>aAutomated<enter>23");
+
+    p = serve(HALF, 1, true, NULL, l->url, sizeof(l->url));
+    t.due_utc = time(NULL) - 5;
+    CHECK(fd_auto_save(g_data.store, &t) == FD_OK, "a last one");
+    auto_wait();
+    for (int i = 0; i < 300 && !g_live_text.n; i++) usleep(10000);
+    auto_tick(&g_app);
+    CHECK(g_chat_busy, "there is time left");
+    g_auto.until = fd_now_ms() - 1;
+    auto_tick(&g_app);
+    CHECK(settle(NULL) && strcmp(auto_state(), "time up") == 0, "when its time is over the model is stopped");
+    kill(p, SIGKILL);
+    waitpid(p, &st, 0);
+    keys("<f1>aAutomated<enter>23");
+    fd_agent_reset(&g_agent);
+    chat_clear();
+    *l = was;
+    keys("<f1>");
+}
+
 /* The lists are read again while a menu is open: what is picked is for the visit it named. */
 static void test_menu_visit(void) {
     CHECK(act("{\"op\":\"add_patient\",\"name\":\"Menu, One\"}") && act("{\"op\":\"add_patient\",\"name\":\"Menu, Two\"}"), "two more");
@@ -1915,6 +2017,7 @@ int test_tui(int argc, char **argv) {
     test_patients();
     test_booking();
     test_agent_tab();
+    test_auto();
     test_menu_visit();
     test_visit();
     test_stock();

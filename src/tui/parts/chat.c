@@ -131,6 +131,15 @@ static void chat_open(void) {
 
 static void chat_submit(TuiApp *app, const char *text);
 
+static struct {         /* the automated task under way, see auto.c */
+    FdAuto    t;        /* auto_id 0 = none */
+    int64_t   until;    /* when its time is over, 0 = it waits for a person */
+    bool      late;     /* and was */
+    bool      second;   /* the model of the settings did not answer: this is another one, */
+    FdChatLlm was;      /* and that was the first */
+} g_auto;
+static bool auto_over(TuiApp *app, bool stopped);
+
 /* Drive the agent until it needs the network, a person, or is done. */
 static void chat_pump(TuiApp *app) {
     if (g_next[0] && fd_agent_add(&g_agent, g_next)) {
@@ -170,10 +179,11 @@ static void chat_pump(TuiApp *app) {
                  ? fd_say(g_agent.reply, b, sizeof(b)) : g_agent.reply);
         if (g_trace.n) chat_push_msg('\3', g_trace.p);
         g_trace.n = 0;
-        chat_push_msg('\2', g_agent.failed && atomic_load(&g_chat_stop) ? T("Stopped.") : m);
+        const bool stopped = g_agent.failed && atomic_load(&g_chat_stop);
+        chat_push_msg('\2', stopped ? T("Stopped.") : m);
         atomic_store(&g_chat_stop, false);
         set_mood(g_agent.failed ? FD_MOOD_ALERT : g_agent.wrote ? FD_MOOD_HAPPY : FD_MOOD_TALK, 5000);
-        fd_agent_keep(&g_agent);
+        if (!auto_over(app, stopped)) fd_agent_keep(&g_agent); /* /resume goes back to what a person talked about */
         if (fd_llm_is(&g_agent.cfg.llm) && !g_agent.failed && !g_next[0]) fd_llm_ahead(fd_agent_warm(&g_agent));
     }
     if (g_agent.wrote) tui_refresh(app);
@@ -403,7 +413,7 @@ static const char *host_state_text(void) {
 }
 
 static void chat_config_open(TuiApp *app) {
-    if (g_chat_busy) { toast(app, "agent is working - try again shortly"); return; }
+    if (g_chat_busy || g_auto.second) { toast(app, "agent is working - try again shortly"); return; }
     g_cf = g_agent.cfg;
     if (g_cf.share && /* there it is our own: show the one of the other computer */
         !fd_setting_get(g_data.store, "llm_host", g_cf.llm.host, sizeof(g_cf.llm.host)))

@@ -720,6 +720,48 @@ static void test_outbox(void) {
     unlink("test_domain.db");
 }
 
+static void test_auto(void) {
+    printf("[automated tasks]\n");
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    const fd_utc_t sat = fd_local_utc("2026-03-07", "08:00"), night = fd_local_utc("2026-03-07", "02:30");
+    CHECK(fd_auto_next(sat, 1, sat) == fd_local_utc("2026-03-08", "08:00"), "daily: the same time by the clock, though that night has 23 hours");
+    CHECK(fd_auto_next(night, 1, night) == fd_local_utc("2026-03-09", "02:30"), "a time that is left out that night comes the night after");
+    CHECK(fd_auto_next(sat, 7, sat + 3 * 86400) == fd_local_utc("2026-03-14", "08:00"), "weekly: the same day of the week");
+    CHECK(fd_auto_next(sat, 1, sat - 60) == sat && fd_auto_next(sat, 0, sat) == 0, "still today if it is not over; once is once");
+    setenv("TZ", "UTC0", 1);
+    tzset();
+
+    FdStore *s = fd_store_sqlite_open(":memory:");
+    FdAuto t = { .what = "/morning", .due_utc = T0, .minutes = 30, .every = 1 }, got, all[4];
+    FdExceptionItem ex[8];
+    size_t n = 0;
+    CHECK(fd_auto_save(s, &t) == FD_OK && !fd_auto_take(s, T0 - 1, &got), "not before its time");
+    CHECK(fd_auto_take(s, T0 + 60, &got) && strcmp(got.what, "/morning") == 0 && got.due_utc == T0, "then it is");
+    CHECK(!fd_auto_take(s, T0 + 60, &got), "once: no second program takes it, too");
+    CHECK(fd_auto_list(s, all, 4, &n) == FD_OK && n == 1 && all[0].due_utc == T0 + 86400 && strcmp(all[0].state, "started") == 0,
+          "and it is due again tomorrow");
+    fd_auto_end(s, all[0].auto_id, "done", "All is well.");
+    char said[64];
+    fd_auto_said(s, all[0].auto_id, said, sizeof(said));
+    CHECK(strcmp(said, "All is well.") == 0 && fd_build_morning_queue(s, T0 + 120, ex, 8, &n) == FD_OK && n == 0, "nobody needs to look");
+    CHECK(!fd_auto_take(s, T0 + 86400 + 30 * 60, &got) && fd_auto_list(s, all, 4, &n) == FD_OK && strcmp(all[0].state, "missed") == 0 &&
+          all[0].due_utc == T0 + 2 * 86400, "after its time is over it does not begin any more");
+    CHECK(fd_build_morning_queue(s, T0 + 86400 + 1860, ex, 8, &n) == FD_OK && n == 1 && ex[0].kind == EXC_AUTO &&
+          strstr(ex[0].label, "never begun: /morning"), "which somebody is told");
+    t = all[0];
+    t.minutes = 721;
+    CHECK(fd_auto_save(s, &t) != FD_OK, "twelve hours at most");
+    t.minutes = 5;
+    snprintf(t.what, sizeof(t.what), "/stock");
+    CHECK(fd_auto_save(s, &t) == FD_OK && fd_auto_list(s, all, 4, &n) == FD_OK && n == 1 && all[0].minutes == 5 &&
+          strcmp(all[0].state, "missed") == 0, "changed, it is still the same one");
+    bool whole = false;
+    CHECK(fd_auto_delete(s, t.auto_id) == FD_OK && fd_auto_list(s, all, 4, &n) == FD_OK && n == 0 &&
+          fd_audit_verify_chain(s, &whole) == FD_OK && whole, "deleted, and all of it is in the audit log");
+    fd_store_close(s);
+}
+
 static void test_major_procedure(void) {
     printf("[procedure classes]\n");
     CHECK(fd_is_major_procedure("D6050"), "implant crown major");
@@ -747,6 +789,7 @@ int test_domain(void) {
     test_people();
     test_backup();
     test_outbox();
+    test_auto();
     test_major_procedure();
     printf("== %s ==\n", g_failures == 0 ? "ALL PASS" : "FAILURES");
     return g_failures == 0 ? 0 : 1;

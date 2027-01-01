@@ -38,11 +38,16 @@ static const Col STOCK[] = { F('s', item), F('s', category), F('s', unit), F('s'
     F('s', note), F('n', qty), F('n', reorder_at), F('n', target), F('n', order_qty), F('n', used_30d), F('n', booked_14d),
     F('n', days_left), F('n', cost_cents) };
 #undef REC
-enum { T_APPT, T_COV, T_REF, T_PAT, T_JOB, T_STOCK };
+#define REC FdAuto
+static const Col AUTO[] = { F('i', auto_id), F('s', what), F('i', due_utc), F('i', minutes), F('i', every), F('i', ran_utc),
+    F('s', state) };
+#undef REC
+enum { T_APPT, T_COV, T_REF, T_PAT, T_JOB, T_STOCK, T_AUTO };
 #define TABLE(name, col, rec, ver) { name, col, sizeof(col) / sizeof(col[0]), sizeof(rec), ver }
 static const Table TABLE_OF[] = { TABLE("appointments", APPT, Appointment, true), TABLE("coverage", COV, Coverage, true),
     TABLE("referrals", REF, Referral, true), TABLE("patients", PAT, Patient, false),
-    TABLE("outbox_jobs", JOB, OutboxJob, false), TABLE("stock_status", STOCK, FdStockItem, false) };
+    TABLE("outbox_jobs", JOB, OutboxJob, false), TABLE("stock_status", STOCK, FdStockItem, false),
+    TABLE("auto_tasks", AUTO, FdAuto, false) };
 
 static const char *text_at(sqlite3_stmt *st, int i) {
     const char *t = (const char *)sqlite3_column_text(st, i);
@@ -298,6 +303,79 @@ FdStatus fd_outbox_complete(FdStore *s, fd_id_t job, bool success) { /* backoff:
         : "UPDATE outbox_jobs SET attempts=attempts+1,backoff_s=min(max(backoff_s*2,60),3600),"
           "next_attempt_utc=unixepoch()+min(max(backoff_s*2,60),3600) WHERE job_id=:j", BINDS(FD_I("j", job)), NULL, NULL, 0);
     return st == FD_ERR_NOT_FOUND ? FD_OK : st;
+}
+
+/* ------------------------- automated tasks ---------------------------- */
+
+/* The same time on the next day that counts. A time that the change to summer time leaves out does not
+ * exist on that day: then the one after. */
+fd_utc_t fd_auto_next(fd_utc_t due, int every, fd_utc_t now) {
+    char hm[8], day[16], want[4], is[4];
+    fd_local_fmt(due, "%H:%M", hm, sizeof(hm));
+    fd_local_fmt(due, "%w", want, sizeof(want));
+    for (int i = 0; every && i < 15; i++) {
+        const fd_utc_t noon = fd_local_day(now, i) + 43200;
+        const fd_utc_t t = fd_local_utc(fd_local_fmt(noon, "%Y-%m-%d", day, sizeof(day)), hm);
+        if (t > now && (every == 1 || strcmp(fd_local_fmt(noon, "%w", is, sizeof(is)), want) == 0)) return t;
+    }
+    return 0;
+}
+
+FdStatus fd_auto_save(FdStore *s, const FdAuto *t) {
+    FdStatus st = fd_txn_begin(s);
+    if (st != FD_OK) return st;
+    st = fd_store_exec(s, "INSERT INTO auto_tasks(auto_id,what,due_utc,minutes,every) VALUES(nullif(:id,0),:what,:due,:min,:every) "
+                       "ON CONFLICT(auto_id) DO UPDATE SET (what,due_utc,minutes,every)=(:what,:due,:min,:every)",
+                       BINDS(FD_I("id", t->auto_id), FD_S("what", t->what), FD_I("due", t->due_utc), FD_I("min", t->minutes),
+                             FD_I("every", t->every)), NULL, NULL, 0);
+    const long long id = (long long)(t->auto_id ? t->auto_id : sqlite3_last_insert_rowid(s->db));
+    return fd_txn_end(s, st, "DESK", "AUTO_SET", "auto=%lld due=%lld minutes=%d every=%d", id, (long long)t->due_utc, t->minutes,
+                      t->every);
+}
+
+FdStatus fd_auto_delete(FdStore *s, fd_id_t id) {
+    FdStatus st = fd_txn_begin(s);
+    if (st != FD_OK) return st;
+    st = fd_store_exec(s, "DELETE FROM auto_tasks WHERE auto_id=:id", BINDS(FD_I("id", id)), NULL, NULL, 0);
+    return fd_txn_end(s, st, "DESK", "AUTO_DELETED", "auto=%lld", (long long)id);
+}
+
+FdStatus fd_auto_list(FdStore *s, FdAuto *out, size_t cap, size_t *n) {
+    return list(s, T_AUTO, "ORDER BY due_utc=0,due_utc,ran_utc DESC,auto_id", NULL, NULL, 0, out, cap, n);
+}
+
+static bool auto_due(FdStore *s, fd_utc_t now, FdAuto *out) {
+    size_t n = 0;
+    return list(s, T_AUTO, "WHERE due_utc BETWEEN 1 AND ?1 ORDER BY due_utc,auto_id LIMIT 1", NULL, ARGS(now), out, 1, &n) == FD_OK && n;
+}
+
+bool fd_auto_take(FdStore *s, fd_utc_t now, FdAuto *out) {
+    while (auto_due(s, now, out)) {
+        if (fd_txn_begin(s) != FD_OK) return false;
+        if (!auto_due(s, now, out)) { fd_txn_rollback(s); return false; } /* another program was faster */
+        const bool late = now >= out->due_utc + out->minutes * 60;
+        FdAuto t = *out;
+        t.due_utc = fd_auto_next(t.due_utc, t.every, now);
+        t.ran_utc = now;
+        snprintf(t.state, sizeof(t.state), late ? "missed" : "started");
+        if (fd_txn_end(s, put(s, T_AUTO, &t, false, 0), "AGENT", late ? "AUTO_MISSED" : "AUTO_STARTED", "auto=%lld",
+                       (long long)t.auto_id) != FD_OK) return false;
+        if (!late) return true;
+    }
+    return false;
+}
+
+void fd_auto_end(FdStore *s, fd_id_t id, const char *state, const char *said) {
+    if (fd_txn_begin(s) != FD_OK) return;
+    const FdStatus st = fd_store_exec(s, "UPDATE auto_tasks SET state=:st,said=:said WHERE auto_id=:id",
+                                      BINDS(FD_S("st", state), FD_S("said", said), FD_I("id", id)), NULL, NULL, 0);
+    (void)fd_txn_end(s, st == FD_ERR_NOT_FOUND ? FD_OK : st, "AGENT", "AUTO_ENDED", "auto=%lld %s", (long long)id, state);
+}
+
+void fd_auto_said(FdStore *s, fd_id_t id, char *out, size_t cap) {
+    char n[24];
+    snprintf(n, sizeof(n), "%lld", (long long)id);
+    if (!ask(s->db, "SELECT said FROM auto_tasks WHERE auto_id=CAST(?1 AS INTEGER)", n, out, cap)) out[0] = '\0';
 }
 
 /* ------------------------- audit chain -------------------------------- */

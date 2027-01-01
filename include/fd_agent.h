@@ -154,6 +154,10 @@ void fd_agent_cfg_load(FdStore *store, const char *spec, FdAgentCfg *out);
 void fd_agent_cfg_save(FdStore *store, const FdAgentCfg *cfg);
 void fd_agent_places_save(FdStore *store, const FdAgentCfg *cfg); /* the folders alone */
 
+/* Another model for when first does not answer and nobody is there to choose: the one that people here
+ * asked most, on this computer or another one of the clinic, never an outside one. False: there is none. */
+bool fd_agent_second(FdStore *store, const FdChatLlm *first, FdChatLlm *out);
+
 void fd_agent_init(FdAgent *a, FdStore *store, const FdAgentCfg *cfg);
 void fd_agent_free(FdAgent *a);
 void fd_agent_reset(FdAgent *a);                  /* forget the conversation */

@@ -12,6 +12,7 @@ typedef enum {
     EXC_REFERRAL_STALLED,     /* out for 5 days or more */
     EXC_STOCK,                /* supplies out, short, low or expiring: one line, entity_id = how many */
     EXC_COPY,                 /* no copy of the clinic on another disk, or an old one */
+    EXC_AUTO,                 /* an automated task of the last day that needs somebody: entity_id = its number */
     EXC_KIND_COUNT
 } ExceptionKind;
 

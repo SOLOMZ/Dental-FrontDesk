@@ -80,6 +80,7 @@ static void win_enable_vt(void) {}
 #include "parts/frame.c"           /* The lock screen, and one whole frame from all that is above */
 #include "parts/records.c"         /* What is done with X-rays, a patient's folder, visits, referrals and messages */
 #include "parts/actions.c"         /* One's own PIN again, the list of everything that can be done (A), language, colours, folders of the agent */
+#include "parts/auto.c"            /* Automated tasks: what the agent does at a set time */
 #include "parts/safety.c"          /* Encryption, the second copy, the packed copy, and deleting everything */
 #include "parts/saving.c"          /* What happens when a form is saved */
 #include "parts/settings.c"        /* The Settings tab (F11) and what the companion wears */
@@ -292,6 +293,7 @@ static void live(int in) {
         send_tick(&g_app);
         must_tick(&g_app);
         llm_tick(&g_app);
+        auto_tick(&g_app);
         voice_pump(&g_app);
         if (g_voice.state) g_app.dirty = true; /* its clock */
         if (pace && g_ascii) {
@@ -322,6 +324,7 @@ static void live(int in) {
 /* The threads and programs that we started end before what they use does. */
 static void all_stop(void) {
     g_preload = false;
+    if (g_auto.t.auto_id) fd_auto_end(g_data.store, g_auto.t.auto_id, "stopped", "");
     voice_gone(false);
     fd_llm_changed = NULL;
     fd_llm_stop();
