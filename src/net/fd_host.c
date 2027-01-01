@@ -300,7 +300,7 @@ static void voice_end(void) {
     for (int i = 0; T.pid > 0; i++) {
         const pid_t r = waitpid(T.pid, NULL, WNOHANG);
         if (r == T.pid || (r < 0 && errno != EINTR)) T.pid = 0;
-        else if (i == 300) kill(T.pid, SIGKILL); /* three seconds are enough */
+        else if (i >= 300) kill(T.pid, SIGKILL); /* three seconds are enough */
         else nap(10);
     }
     T.pid = 0;

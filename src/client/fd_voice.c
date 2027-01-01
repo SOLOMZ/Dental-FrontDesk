@@ -174,8 +174,7 @@ static bool rec_program(const char *const *av) {
         have &= 1;
     }
     close(p[0]);
-    kill(-pid, SIGKILL);
-    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    fd_kill(pid);
     while (any && recording()) nap(20); /* it ended early: keep what there is */
     return any;
 }

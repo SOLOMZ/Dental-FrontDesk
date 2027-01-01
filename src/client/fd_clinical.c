@@ -267,10 +267,7 @@ static void ended(FdClinicalEngine *e) {
 }
 
 static void stop(FdClinicalEngine *e) {
-    if (fd_clinical_busy(e)) {
-        kill(e->pid, SIGKILL);
-        waitpid(e->pid, NULL, 0);
-    }
+    if (fd_clinical_busy(e)) fd_kill(e->pid);
     ended(e);
 }
 

@@ -373,8 +373,7 @@ static bool ask(const char *path, const char *password, FdStr *sheets, int only,
     }
     if (pid > 0) {
         close(p[0]);
-        kill(-pid, SIGKILL);
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        fd_kill(pid);
     }
     if (stop) snprintf(err, cap, "stopped");
     else if (r.none) snprintf(err, cap, "%s", GET);

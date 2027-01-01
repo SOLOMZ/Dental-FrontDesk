@@ -22,6 +22,9 @@ int64_t fd_now_ms(void);
  * its output; what it writes to stderr goes nowhere. 0 = it could not be started. */
 pid_t fd_helper(const char *const *av, int *to, int *from);
 
+/* Ends a child of ours, with the group that it leads if it does, and waits until it is gone. */
+void fd_kill(pid_t pid);
+
 /* The classic Windows console draws a box for every letter its font lacks, and
  * its usual fonts have no joined Arabic letters: this gives the window the font
  * in fonts/, false gives it back its own. Other terminals are left as they are. */

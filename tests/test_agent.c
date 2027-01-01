@@ -1790,6 +1790,28 @@ static void test_llm(void) {
     fd_agent_free(&a);
 }
 
+/* Esc right after a question: curl is just being started. */
+static void test_kill(void) {
+    printf("-- ending a program --\n");
+    int64_t most = 0;
+    for (int i = 0; i < 30; i++) {
+        const pid_t p = fork();
+        if (p == 0) {
+            close(STDOUT_FILENO);
+#ifdef __CYGWIN__
+            execl("/proc/cygdrive/c/Windows/System32/PING.EXE", "ping", "-n", "9", "127.0.0.1", (char *)0);
+#endif
+            execlp("sleep", "sleep", "8", (char *)0);
+            _exit(127);
+        }
+        nanosleep(&(struct timespec){ 0, (i % 10) * 1000000L }, NULL);
+        const int64_t t0 = fd_now_ms();
+        fd_kill(p);
+        if (fd_now_ms() - t0 > most) most = fd_now_ms() - t0;
+    }
+    CHECK(most < 5000, "it is gone long before its own end, also when it has just begun");
+}
+
 int test_agent(void);
 int test_agent(void) {
     setenv("http_proxy", "http://127.0.0.1:9", 1); /* local models must not go through it */
@@ -1801,6 +1823,7 @@ int test_agent(void) {
     fd_patient_upsert(g_s, &(Patient){ .patient_id = 2,
         .name = "Smith, Alex", .phone = "+15550002" });
     test_query_guard();
+    test_kill();
     test_loop();
     test_ops();
     test_small_models();

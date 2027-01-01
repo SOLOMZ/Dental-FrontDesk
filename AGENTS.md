@@ -58,7 +58,7 @@ a line for each is in `src/tui/fd_tui.c`, `src/client/fd_agent.c`, `src/client/f
 | starting the built-in model | `src/client/fd_llm.c` | `spawn` |
 | adding, changing, moving, deleting patients and visits | `src/client/fd_chat.c` | `fd_chat_op` (reads), `fd_chat_apply` (does) |
 | internet, answers that stream in, the kill switch | `src/client/fd_net.c` | `fd_net_` |
-| starting a program of ours beside this one | `src/client/fd_net.c` | `fd_helper` |
+| starting a program of ours beside this one, ending one | `src/client/fd_net.c` | `fd_helper`, `fd_kill` |
 | text messages, insurance checks | `src/client/fd_send.c` | `fd_sms_send`, `fd_ins_ask` |
 | the agent's files: read, find, edit, write | `src/client/fd_work.c` | `fd_work_read`, `fd_work_draft` |
 | Word, Excel, PDF: which is which | `src/client/fd_doc.c` | `fd_doc_` |

@@ -293,7 +293,7 @@ static void share_stop(void) {
     if (g_share.from >= 0) close(g_share.from);
     g_share.to = g_share.from = -1;
     for (int i = 0; g_share.pid > 0 && waitpid(g_share.pid, NULL, WNOHANG) == 0; i++) {
-        if (i == 150) kill(g_share.pid, SIGKILL); /* its port has to be free again */
+        if (i >= 150) kill(g_share.pid, SIGKILL); /* its port has to be free again */
         usleep(20000);
     }
     g_share.pid = 0;

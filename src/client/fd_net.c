@@ -339,6 +339,14 @@ pid_t fd_helper(const char *const *av, int *to, int *from) {
     return pid;
 }
 
+void fd_kill(pid_t pid) {
+    for (pid_t r = 0; pid > 0 && (r == 0 || (r < 0 && errno == EINTR)); r = waitpid(pid, NULL, WNOHANG)) {
+        (void)kill(-pid, SIGKILL);
+        (void)kill(pid, SIGKILL); /* until it works: Cygwin loses one that comes during an exec */
+        (void)poll(NULL, 0, 2);
+    }
+}
+
 static int run_curl(const char *const *args, FdStr *cfg, bool leaves, FdNetOn on, void *ud,
                     char *err, size_t errcap) {
     int p[3][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } }; /* in, out, err */
@@ -422,9 +430,9 @@ static int run_curl(const char *const *args, FdStr *cfg, bool leaves, FdNetOn on
             }
         }
     }
-    if (stopped) kill(pid, SIGKILL);
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (stopped) fd_kill(pid);
+    else while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     if (stopped) snprintf(err, errcap, "%s", cut ? FD_OFF_TEXT : "stopped");
     else rc = WIFEXITED(st) ? WEXITSTATUS(st) : 126;
 out:

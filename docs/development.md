@@ -88,10 +88,10 @@ Each new branch, loop or parser gets a `CHECK(...)` in the part of its area. Do 
 
 ## On GitHub
 
-[`build.yml`](../.github/workflows/build.yml) compiles and tests every push and every pull request on a clean Linux and a clean
-Windows machine of GitHub. On Windows it also fetches `voice/` and `llm/`, runs `make bundle`, starts the packed program without MSYS2, and keeps the
-package, which is not signed, with the run: *Actions*, the run, *Artifacts*. These machines have no graphics card: the X-ray
-engine for one is compiled there, but not run.
+[`build.yml`](../.github/workflows/build.yml) compiles and tests every push and every pull request on a clean Linux and
+a clean Windows machine of GitHub. On Windows it also fetches `voice/` and `llm/`, runs `make bundle`, starts the packed
+program without MSYS2, and keeps the package, which is not signed, with the run: *Actions*, the run, *Artifacts*. These
+machines have no graphics card: the X-ray engine for one is compiled there, but not run.
 
 ## Packing
 
