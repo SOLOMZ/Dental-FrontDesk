@@ -90,6 +90,8 @@ dentbank/
         ├── regenerative_endodontic_procedures_rep_aae_guidelines.md
 ├── 02_periodontics/
     ├── 2017_aap_efp_classification/
+        ├── efp_s2k_non_biofilm_gingival_diseases_and_acute_periodontal_2026.md
+        ├── efp_s3_biofilm_induced_gingivitis_guideline_2026.md
         ├── necrotizing_periodontal_diseases.md
         ├── periodontal_health_and_gingival_diseases.md
         ├── periodontitis_as_manifestation_of_systemic_disease.md
@@ -114,6 +116,7 @@ dentbank/
         ├── surgical_resective_and_regenerative_treatment_peri_implantitis.md
     ├── periodontal_diagnostics_risk_assessment/
         ├── comprehensive_periodontal_charting_cal_bop_pd.md
+        ├── gingival_periodontal_diseases_children_adolescents_consensus_2026.md
         ├── microbiological_and_biomarker_diagnostics.md
         ├── periodontal_risk_assessment_pra_lang_tonetti.md
         ├── radiographic_assessment_crestal_lamina_dura_bone_loss.md
@@ -134,6 +137,7 @@ dentbank/
     ├── systemic_periodontal_interrelationships/
         ├── drug_induced_gingival_overgrowth_calcium_channel_phenytoin_cyclosporine.md
         ├── periodontal_disease_and_adverse_pregnancy_outcomes.md
+        ├── periodontal_management_medically_compromised_consensus_2026.md
         ├── periodontitis_and_cardiovascular_atherosclerotic_disease.md
         ├── periodontitis_and_type_2_diabetes_mellitus_bidirectional.md
 ├── 03_prosthodontics/
@@ -245,6 +249,7 @@ dentbank/
         ├── scammons_growth_curves_and_craniofacial_tissues.md
     ├── diagnostic_cephalometrics_and_records/
         ├── 3d_cbct_cephalometry_and_airway_volumetric_analysis.md
+        ├── aao_ai_responsible_integration_position_paper_2026.md
         ├── mcnamara_cephalometric_airway_and_skeletal_analysis.md
         ├── steiner_cephalometric_analysis_sna_snb_anb.md
         ├── tweed_and_downs_cephalometric_frameworks.md
@@ -290,9 +295,11 @@ dentbank/
         ├── protective_stabilization_principles_and_consent.md
     ├── developmental_and_genetic_conditions/
         ├── amelogenesis_imperfecta_classification_and_management.md
+        ├── ankyloglossia_infant_breastfeeding_cpg_2026.md
         ├── dentinogenesis_imperfecta_shields_classification.md
         ├── down_syndrome_trisomy_21_dental_considerations.md
         ├── ectodermal_dysplasia_dental_manifestations.md
+        ├── german_s3_rare_dental_disorders_guideline_2026.md
         ├── hypodontia_oligodontia_and_anodontia_protocols.md
     ├── early_childhood_caries_prevention/
         ├── caries_risk_assessment_cambra_aapd_cat.md
@@ -435,6 +442,7 @@ dentbank/
         ├── odontogenic_keratocyst_okc_ptch1_mutation_recurrence.md
         ├── radicular_cyst_periapical_cyst_pathogenesis_histology.md
     ├── oral_epithelial_malignancies/
+        ├── aaoms_cn0_neck_management_oscc_position_paper_2026.md
         ├── hpv_associated_vs_hpv_independent_oropharyngeal_carcinoma.md
         ├── oral_mucosal_melanoma_prognosis_and_staging.md
         ├── oral_squamous_cell_carcinoma_oscc_tnm_ajcc_8th_9th_doi.md
@@ -513,6 +521,7 @@ dentbank/
     ├── non_carious_cervical_lesions_and_tooth_wear/
         ├── abfraction_biomechanics_and_stress_concentration.md
         ├── attrition_vs_abrasion_diagnostic_criteria.md
+        ├── bsp_s3_dentin_hypersensitivity_guideline_2026.md
         ├── dental_erosion_intrinsic_extrinsic_bewe_index.md
         ├── restorative_management_of_severe_tooth_wear.md
 ├── 12_implantology/
@@ -529,10 +538,12 @@ dentbank/
         ├── branemark_osseointegration_biology_woven_lamellar_bone.md
         ├── implant_surface_microtopography_sla_slactive_anodized.md
         ├── primary_stability_vs_secondary_stability_isq_ostell.md
+        ├── zirconia_dental_implants_zro2025_consensus_2026.md
     ├── implant_prosthetic_restorations/
         ├── custom_abutments_zirconia_titanium_base_ti_base.md
         ├── emergence_profile_design_critical_subcritical_contour.md
         ├── full_arch_fixed_implant_rehabilitation_all_on_4_all_on_x.md
+        ├── global_consensus_edentulous_maxilla_rehabilitation_2026.md
         ├── implant_overdentures_locator_ball_bar_attachments.md
         ├── platform_switching_biological_rationale_bone_preservation.md
         ├── screw_retained_vs_cement_retained_implant_restorations.md
@@ -590,6 +601,7 @@ dentbank/
         ├── supplemental_techniques_intraligamentary_intraosseous_intrapulpal.md
         ├── vazirani_akinosi_closed_mouth_mandibular_block.md
     ├── minimal_and_moderate_sedation_protocols/
+        ├── glp1_receptor_agonists_dental_sedation_and_anesthesia_2026.md
         ├── intravenous_moderate_sedation_midazolam_fentanyl.md
         ├── nitrous_oxide_oxygen_inhalation_pharmacodynamics_titration.md
         ├── oral_conscious_sedation_triazolam_diazepam_protocols.md
