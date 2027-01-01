@@ -35,3 +35,4 @@ dentasm.llm
 .claude/
 graphify-out/
 .graphifyignore
+/github_release.txt
