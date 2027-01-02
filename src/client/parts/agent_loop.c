@@ -200,7 +200,8 @@ static int op_doubt(const FdAgent *a, const char *low, const Said *said, int n, 
         !fits(low, "instead|make|earlier|later|push|delay|bring|chang|set|switch|swap|بدل|غير|أخر|قدم"))
         return snprintf(out, cap, "the user did not say that a visit is moved. For a new one send add_appointment with the same fields. "
                         "Only if one that is there gets another time"), 1;
-    if (asked == 0 && a->wrote) /* done, and then it looks for more to do */
+    /* done, and then it looks for more to do: "broke 6 syringes" was set to what is left, and then 6 more went out */
+    if (a->wrote && (asked == 0 || (asked < 0 && n < 2 && strstr(op, "_stock"))))
         return snprintf(out, cap, "what the user asked for is saved, and they said nothing of %s: tell them what was done. Only if they "
                         "did ask for it", op), 1;
     const JNode *const set = jd_get(o, "set");

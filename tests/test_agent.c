@@ -761,6 +761,7 @@ static void test_words(void) {
         { "there are 2 masks", "\"set_stock\",\"item\":\"Face masks\",\"qty\":2", NULL },
         { "I took 2 masks", "\"set_stock\",\"item\":\"Face masks\",\"qty\":48", "so the same call with \\\"op\\\":\\\"use_stock\\\"" },
         { "We opened 4 masks again", "\"receive_stock\",\"item\":\"Face masks\",\"qty\":4,\"expires\":\"\"", "nothing came in. Send one operation, use_stock" },
+        { "Someone broke 6 syringes of Composite A2", "\"set_stock\",\"item\":\"Composite A2\",\"qty\":6", "so the same call with" },
         { "We opened the 4 masks that came in", "\"receive_stock\",\"item\":\"Face masks\",\"qty\":4", "Only if they do want receive_stock" },
         { "We opened 4 masks", "\"receive_stock\",\"item\":\"Face masks\",\"qty\":4", "goes out of the stock" },
         { "Make it 20 minutes longer", "\"update_appointment\",\"duration_min\":20", "its whole new length" },
@@ -803,6 +804,16 @@ static void test_words(void) {
         }
         fd_agent_free(&a);
     }
+    fd_store_exec(g_s, "INSERT INTO inventory(item,qty) VALUES('Bibs',12)", NULL, 0, NULL, NULL, 0);
+    fd_agent_init(&a, g_s, &cfg);
+    fd_agent_user(&a, "6 bibs are wet and useless");
+    call(&a, "act", "{\"ops\":[{\"op\":\"set_stock\",\"item\":\"Bibs\",\"qty\":6}]}");
+    (void)fd_agent_request(&a);
+    call(&a, "act", "{\"ops\":[{\"op\":\"use_stock\",\"item\":\"Bibs\",\"qty\":6}]}");
+    CHECK(has(fd_agent_request(&a), "is saved, and they said nothing of use_stock") &&
+          has(q("SELECT qty FROM inventory WHERE item='Bibs'"), "\n6"), "what was set to the rest is not taken out once more");
+    fd_agent_free(&a);
+    fd_store_exec(g_s, "DELETE FROM inventory WHERE item='Bibs'", NULL, 0, NULL, NULL, 0);
     fd_agent_init(&a, g_s, &cfg);
     fd_agent_user(&a, "cancel the visit of Ken Nobody");
     call(&a, "query", "{\"patient\":\"Ken Nobody\"}");

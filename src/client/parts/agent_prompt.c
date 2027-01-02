@@ -140,7 +140,7 @@ static const struct { char kind; const char *words, *what, *call; } ASKED[] = { 
     { 'K', "received|delivery|delivered|shipment|came&box|came&pack|arrived&box|arrived&pack|bought&box|bought&pack|استلمنا",
       "a delivery came",
       "act {\"ops\":[{\"op\":\"receive_stock\",\"item\":\"<item>\",\"qty\":<how many>}]}" },
-    { 'K', "used|took|taken|opened|threw|throw|thrown|استخدمنا|استعملنا|رمينا",
+    { 'K', "used|took|taken|opened|threw|throw|thrown|broke&box|broke&pack|broke&syringe|استخدمنا|استعملنا|رمينا",
       "used up, opened or thrown away",
       "act {\"ops\":[{\"op\":\"use_stock\",\"item\":\"<item>\",\"qty\":<how many>}]}" },
     { 'K', "counted|stocktake|عددنا|جردنا",
