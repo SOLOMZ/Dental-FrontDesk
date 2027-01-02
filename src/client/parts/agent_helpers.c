@@ -210,7 +210,7 @@ void fd_agent_feed(FdAgent *a, const char *resp) {
 
     /* text for the user: every text block of the final message */
     size_t n = 0;
-    char *const last = a->fold ? strdup(a->reply) : NULL;
+    char *const last = a->fold ? strndup(a->reply, a->plain) : NULL;
     a->reply[0] = '\0';
     if (anthropic) {
         for (size_t i = 0; i < content->n_items; i++) {
@@ -262,7 +262,14 @@ void fd_agent_feed(FdAgent *a, const char *resp) {
     lower(low);
     const bool undone = !tools && !mute && a->doubted && !a->saved && !question(low) && !a->nobody[0] && fd_chat_llm_is_local(&a->cfg.llm);
     size_t n_reply = strlen(a->reply);
-    if (!tools && !mute && !again && !undone) nothing_saved(a, &n_reply), contact(a), low_stock(a);
+    if (!tools && !mute && !again && !undone) nothing_saved(a, &n_reply);
+    a->plain = n_reply; /* what comes under it is for the person alone */
+    if (!tools && !mute && !again && !undone) {
+        str_none(&a->said);
+        str_add(&a->said, a->reply);
+        contact(a);
+        low_stock(a);
+    }
     a->blunt = false; /* that was for this one answer: the next is thought about again */
     if (mute) snprintf(a->reply, sizeof(a->reply), "The model gave no answer. Ask in other words, "
                        "or choose another model in the settings.");

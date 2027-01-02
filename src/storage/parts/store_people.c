@@ -294,8 +294,7 @@ FdStatus fd_nuke(FdStore *s, const char *code, const char *pin, const char *pass
     if (fd_store_stamp(s) != at) st = FD_ERR_STALE_VERSION, why = "Nothing was deleted: somebody else has just saved something";
     else if (!copy_whole(s, copy, key, password)) st = FD_ERR_STORAGE, why = "Nothing was deleted: the copy could not be read back";
     else if ((st = fd_patient_next_id(s, &next)) == FD_OK &&
-             !(run(s->db, "PRAGMA defer_foreign_keys=ON;PRAGMA secure_delete=ON") && each_table(s, NULL) &&
-               run(s->db, "DELETE FROM settings WHERE k GLOB 'last_talk*'"))) /* patients are in that, too */
+             !(run(s->db, "PRAGMA defer_foreign_keys=ON;PRAGMA secure_delete=ON") && each_table(s, NULL)))
         st = FD_ERR_STORAGE;
     /* the number stands there for fd_patient_next_id: the old folders keep theirs */
     st = fd_txn_end(s, st, "DESK", "NUKE", "patient %lld was the last number, all records deleted, copy: %.150s", (long long)next - 1,

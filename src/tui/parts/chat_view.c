@@ -104,7 +104,7 @@ static void draw_chat_view(TuiRenderer *r, int x0, int w, int y0, int h) {
                 ar = fd_arabic;
             }
             str_add(&all, tasks);
-            str_add(&all, T("\n/reset new conversation   /resume the last one   /compact make room   /config settings\n"));
+            str_add(&all, T("\n/reset new conversation   /resume the last one   /history all   /memory what it remembers   /config settings\n"));
         }
         size_t at = 0;
         nlines = 0;

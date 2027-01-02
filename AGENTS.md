@@ -53,6 +53,10 @@ a line for each is in `src/tui/fd_tui.c`, `src/client/fd_agent.c`, `src/client/f
 | the check of what a small model wants to save against the user's words | `src/client/parts/agent_loop.c` | `op_doubt` |
 | the agent's plan, approval, running its calls | `src/client/parts/agent_loop.c` | `plan_calls`, `must_ask`, `call_run` |
 | the agent's loop, retries | `src/client/parts/agent_helpers.c` | `fd_agent_feed` |
+| the conversation: what another model hears of it, `/resume` | `src/client/parts/agent_talk.c` | `turn_end`, `talk_tell`, `fd_agent_switch` |
+| making a long conversation shorter | `src/client/parts/agent_talk.c` | `shrink`, `fold_begin` |
+| `/history`, `/memory`, `/forget`; who "she" is | `src/client/parts/agent_check.c` | `about_talks`, `says_her` |
+| where conversations and the memory are kept | `src/storage/parts/store_query.c` | `fd_talk_add`, `fd_memory_list` |
 | automated tasks: when one begins, and what ends it | `src/tui/parts/auto.c` | `auto_tick`, `auto_over` |
 | automated tasks: which one is due, and when next | `src/storage/parts/store_records.c` | `fd_auto_take`, `fd_auto_next` |
 | settings of the agent, ready-made tasks, prices | `src/client/parts/agent_setup.c` | `fd_agent_cfg_load` |

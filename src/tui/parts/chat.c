@@ -451,6 +451,14 @@ static void chat_submit(TuiApp *app, const char *text) {
     }
     chat_push_msg('\1', text);
     fd_agent_user(&g_agent, text);
+    if (strncmp(text, "/resume", 7) == 0 && !g_agent.failed && g_agent.state == FD_AGENT_IDLE && g_agent.talk.n) { /* all of it back on the screen */
+        chat_clear();
+        fd_agent_tell(&g_agent, chat_push_msg);
+        if (g_agent.did[0]) toast(app, g_agent.did);
+        chat_open();
+        app->dirty = true;
+        return;
+    }
     chat_pump(app);
 }
 

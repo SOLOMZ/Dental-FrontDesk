@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fd_json.h"
 #include "fd_store.h"
 
 /* A named SQL parameter (":name" in the statement). t: n=null i=int r=real
@@ -188,6 +189,18 @@ FdStatus fd_text_ok_set(FdStore *store, fd_id_t patient, bool ok);
 /* LLM answer cache: rows older than a day are purged on write. */
 bool fd_llm_cache_get(FdStore *store, const char *key, char *out, size_t cap);
 void fd_llm_cache_put(FdStore *store, const char *key, const char *resp);
+
+/* ---- conversations with the agent ----
+ * said: one question with all that belongs to it, one line of JSON as agent_talk.c writes it. *talk 0 = a new
+ * conversation, which gets its number; the newest 50 stay. get: its lines, *talk 0 = the last one. list: "12
+ * 2027-01-02 09:15 What does Jane Doe owe?", a line for each, the newest first; false: there is none. */
+bool     fd_talk_add(FdStore *store, fd_id_t *talk, const char *said);
+bool     fd_talk_get(FdStore *store, fd_id_t *talk, FdStr *out);
+bool     fd_talk_list(FdStore *store, char *out, size_t cap);
+FdStatus fd_talk_delete(FdStore *store, fd_id_t talk); /* 0 = all */
+/* What it is to remember for good, "3 Dr. Kim does no extractions", a line for each; false: nothing. It changes by
+ * the operations remember and forget. */
+bool     fd_memory_list(FdStore *store, char *out, size_t cap);
 
 /* ---- perio charting ------------------------------------------------ */
 #define FD_PERIO_NR (-99) /* not recorded - never the same as 0 */

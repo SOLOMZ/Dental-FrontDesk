@@ -64,6 +64,7 @@ static int similar(FdStore *store, const char *name, char *out, size_t cap) {
 
 /* The one patient whose name stands in a text of small letters, "jane doe's" or "doe, jane": the number, or 0 for
  * nobody and for several. last: the last name alone will do, which is enough to look, not to change. */
+static int s_found; /* how many it found, 2 = several */
 static fd_id_t person_in(FdStore *store, const char *low, bool last, char *name, size_t cap) {
     static const char WHOLE[] = "(instr(x,' '||trim(r||' '||l)||' ') OR instr(x,' '||trim(r||' '||l)||'s ') OR "
         "instr(x,' '||f||' '||l||' ') OR instr(x,' '||f||' '||l||'s ') OR (r<>'' AND instr(x,' '||l||' '||r||' ')))";
@@ -86,7 +87,7 @@ static fd_id_t person_in(FdStore *store, const char *low, bool last, char *name,
              "FROM patients), n AS (SELECT *,substr(r,1,instr(r||' ',' ')-1) AS f FROM p) "
              "SELECT patient_id||' '||name FROM n,w WHERE instr(x,l) AND l<>'' AND %s LIMIT 2", x, last ? LAST : WHOLE);
     name[0] = '\0';
-    if (listed(store, sql, got, sizeof(got)) != 1 || !strchr(got, ' ') || strpbrk(got, "\"\\<>")) return 0;
+    if ((s_found = listed(store, sql, got, sizeof(got))) != 1 || !strchr(got, ' ') || strpbrk(got, "\"\\<>")) return 0;
     snprintf(name, cap, "%s", strchr(got, ' ') + 1);
     return strtoll(got, NULL, 10);
 }
@@ -107,6 +108,19 @@ static int visits_of(FdStore *store, fd_id_t patient, bool today, char *out, siz
 /* *to = the operation with the number, and the name as it is stored, where only a name was
  * sent; NULL = it is fine as it is. Exactly one must fit: else the answer lists them. */
 static char s_times[100]; /* the times in the user's words: "15:00 09:30 " */
+static char s_day[11];    /* and the day, if they named one */
+
+/* The only one of these visits with that in its line, or 0: " BOOKED" are those that have not begun. */
+static fd_id_t only_one(const char *open, const char *with) {
+    fd_id_t is = 0;
+    for (const char *p = open; with[0] && (p = strstr(p, with)) != NULL; p++) {
+        const char *from = p;
+        while (from > open && from[-1] != ';') from--;
+        if (is) return 0;
+        is = strtoll(from, NULL, 10);
+    }
+    return is;
+}
 
 /* Several visits: the one whose time the user named, or 0. "Move the 9:00 to 15:00" does not mean the visit at 15:00. */
 static fd_id_t of_that_time(const char *open, const char *to) {
@@ -182,8 +196,12 @@ static FdStatus aim(FdStore *store, const char *op, const JNode *o, FdStr *text,
         if (!id && visit) {
             const char *st = j_str(o, "status");
             const bool now = v == 0 && st && strcmp(st, "CANCELED") != 0 && strcmp(st, "BOOKED") != 0;
-            const int m = visits_of(store, whose, now, open, sizeof(open));
-            const fd_id_t one = m > 1 ? of_that_time(open, j_str(o, "time")) : 0;
+            fd_id_t one = 0; /* "no-show for monday" had met the visit of today */
+            const bool off = v == 2 || (v == 0 && st && (strcmp(st, "NO_SHOW") == 0 || strcmp(st, "CANCELED") == 0));
+            if (off && visits_of(store, whose, false, open, sizeof(open))) one = only_one(open, s_day);
+            const int m = one ? 1 : visits_of(store, whose, now, open, sizeof(open));
+            if (m > 1) one = of_that_time(open, j_str(o, "time"));
+            if (m > 1 && !one && v == 1) one = only_one(open, " BOOKED"); /* who is here already is not moved */
             if (one) snprintf(open, sizeof(open), "%lld", (long long)one);
             else if (m > 1 && v == 3) key = "patient_id"; /* one insurance for all visits of that day */
             else if (m != 1)

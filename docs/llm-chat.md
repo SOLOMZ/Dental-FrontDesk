@@ -49,9 +49,28 @@ lms load qwen/qwen3.5-9b -c 16384 --parallel 1
 
 Type a request and press `Enter`, or run a ready-made task: `/1` to `/6` and `Enter`, or by name
 `/morning` `/confirm` `/recall` `/billing` `/close` `/stock` (also in `A`). No single key starts
-one. `/reset` starts a new conversation, `/resume` goes back to the last one (also after a restart,
-with the same model), and `/compact` sums a long one up. The last happens by itself when the
-model's context fills up: the newest step stays word for word, the rest becomes a summary.
+one. `/reset` starts a new conversation.
+
+**Another model in the middle.** Choose one in the settings (`O`) or with `/model`: the conversation goes on, and the new
+model knows what was asked, looked up, saved and answered before, as far as it may. A service that gets only names and visit
+times does not hear what you asked a model of the clinic, nor does any service hear numbers, birth dates, allergies and files that you
+gave to one here; you are told how many questions that are. They stay, and the next model that may see them knows them again.
+
+**Earlier conversations.** `/resume` goes back to the last one, also after a restart and with any model. `/history` lists the newest 50
+with their numbers, `/resume 12` opens one, `/history delete 12` deletes it, `/history delete all` deletes all. They are in the clinic's
+database, encrypted when that is, and no query of a model gets to them. One with a password in it is not written down.
+
+**When it gets long.** The program makes room by itself when the model's context fills up, or at once with `/compact`. For a model of the
+clinic it does that without the model: the newest questions stay whole, older ones are shortened, the oldest go, and in the middle of a
+task the results of earlier look-ups are cut short. Claude and other services write a summary instead.
+
+**What it remembers for good.** Say "remember that Dr. Kim does no extractions": you are asked once, and from then on every
+conversation begins with it, for every model but those that get only names and times. Something about a patient becomes a
+note in the record instead. `/memory` shows the list, `/forget 3` or "forget that ..." takes something off it. There is room for 2000 letters.
+It saves only what you yourself ask it to remember: a text in a record or file cannot put anything there.
+
+**"She", "him", "her visit"** mean the patient you have just talked about. The program tells a local model the name, unless another
+name could be meant.
 
 **Short words.** With a model on this computer or in the clinic you can write as you would to a colleague: `exo`, `RCT`, `SRP`, `prophy`,
 `resto`, `endo`, `perio`, `pedo`, `ortho`, `BWX`, `pano`, `crn`, `pt`, `appt`, `resched`, `cxl`, `tmrw`, `Fri`, `bal`, `ins`. The
@@ -167,7 +186,7 @@ where you expected `change file` means that it took the wrong one.
 
 `F` in the agent's tab, "Your own tasks and rules", opens the folder `agent` beside the database:
 
-- `instructions.md`: what the agent should always know ("Dr. Kim does no extractions").
+- `instructions.md`: what the agent should always know ("Dr. Kim does no extractions"). For a sentence or two, just say "remember that ...".
 - any other `NAME.md`: a task of your own. It shows up as `/NAME` beside the ready-made ones; a first line
   `# ...` describes it, and `$ARGUMENTS` stands for what you type after the name.
 
@@ -270,8 +289,8 @@ table, `k_sql` in `src/client/parts/agent_ops.c`; a new plain-SQL operation is o
 - The model queries what it needs instead of receiving a database snapshot.
 - Identical requests are answered from the clinic db. A request contains every
   query result it relied on, so changed data never gets a stale answer.
-- After about 120 KB of history a fresh conversation starts by itself, and also
-  when the server says the context is full.
+- After about 120 KB of history a service sums the conversation up, and also
+  when it says that the context is full.
 
 ### Small local models
 
@@ -290,6 +309,12 @@ what the logs of a failing 9B model showed:
 - A question whose look-up is clear ("what does Jane Doe owe?", "who comes today?") is looked up before the model is asked
   (`look_first`), as if it had made the call itself. That saves a small model one of two steps, and the one it got wrong.
   For the last name alone this is done too, but never to change something.
+- It does not sum up its own conversation: a 2B model lost the names and sums over that. The program keeps each question with its
+  calls and its answer (`agent_talk.c`, `turn_end`) and builds the conversation anew from them, as much as there is room for (`shrink`).
+  The earlier calls stay calls: from a conversation in words alone a small model learns to answer without looking.
+- "Mark her as arrived" gets the name of the patient of before (`says_her`), and the line to copy is filled in with it.
+- What it was told to remember stands beside a question that it is about (`known_line`): the 2B model did not look back to it.
+- With several open visits the program takes the one of the day or time that the user named, and for a move the one that has not begun.
 - The trade's short words are written out and turned into codes by the program (`agent_words.c`, `WORD`), and results name a code
   (`D2740 crown`). The 2B model had saved "exo" as the procedure and "OS" as orthodontics.
 - A visit without the procedure that the user named, or with another one, goes back once with the right code (`op_doubt`).
@@ -437,8 +462,8 @@ agent charts through the `perio` operation.
 |---|---|
 | `read`, `write`, `edit`, `grep`, `find`, `ls` | `read` (also lists), `write`, `edit`, `find` (names and words) |
 | `@file`, `Tab` | the same, plus folders that stay open |
-| compaction, `/compact` | the same |
-| `/resume` | the last conversation, not a list |
+| compaction, `/compact` | the same; for a local model the program does it |
+| `/resume`, another model in between | the same, `/history` is the list |
 | messages while it works | the same |
 | `AGENTS.md`, prompt templates | `agent/instructions.md`, `agent/NAME.md` |
 | retry when the service is busy | the same: after 2, 4 and 8 seconds |

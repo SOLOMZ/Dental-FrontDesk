@@ -205,13 +205,63 @@ static int line_for(const char *low, int i, char *had) {
 typedef struct {
     fd_id_t id;               /* the patient, 0 = none or several */
     bool whole;               /* by the whole name: the last name alone is enough to look, not to change */
-    char name[160], day[11], time[24], code[8], field[24];
+    bool her;                 /* not by name: "she" is the patient they talk about */
+    char name[160], day[11], time[24], code[8], field[24], what[201], line[24];
 } Known;
 
-static void know_who(FdAgent *a, const char *low, Known *k) {
+/* Is the word at p one of "|a|b|", whole? Its length goes to n. In Arabic "and" is joined to it. */
+static bool is_word(const char *p, const char *list, size_t *n) {
+    char w[60] = "|";
+    for (*n = 0; letter(p[*n]);) ++*n;
+    if (*n == 0 || *n + 3 > sizeof(w)) return false;
+    memcpy(w + 1, p, *n);
+    memcpy(w + 1 + *n, "|", 2);
+    if (strstr(list, w)) return true;
+    if (strncmp(p, "و", 2) != 0 || *n == 2) return false;
+    w[2] = '|';
+    return strstr(list, w + 2) != NULL;
+}
+
+/* "What does she owe?": a word for the patient of before, and none before it that could be a name: in "Mary paid her
+ * bill" it is Mary. Nor is there a name after it, as far as capitals show. */
+static bool says_her(const char *text, const char *low) {
+    static const char HER[] = "|she|her|hers|he|him|his|their|them|"
+        "لها|له|عليها|عليه|لديها|لديه|موعدها|موعده|حسابها|حسابه|رصيدها|رصيده|تأمينها|تأمينه|زيارتها|زيارته|";
+    static const char *const SAME[] = { "this patient", "that patient", "same patient", "نفس المريض", "هذا المريض", "هذه المريضة" };
+    static const char LEAD[] = "|a|an|the|and|also|now|then|ok|okay|yes|no|please|thanks|can|could|would|will|should|you|we|i|me|us|"
+        "what|when|how|much|many|why|which|where|who|does|do|did|is|are|was|has|have|had|mark|book|move|cancel|delete|remove|add|"
+        "put|give|set|change|charge|bill|send|text|call|tell|show|check|look|up|make|let|get|record|post|refer|order|remind|"
+        "schedule|reschedule|postpone|write|note|visit|visits|appointment|balance|insurance|phone|number|about|for|to|of|on|in|with|"
+        "from|at|that|so|if|new|another|next|last|first|see|find|need|want|"
+        "و|ما|ماذا|هل|كم|متى|احجز|ألغ|الغ|انقل|أضف|اضف|سجل|سجّل|غير|غيّر|اعرض|أرني|رصيد|موعد|موعدا|زيارة|على|في|من|إلى|ثم|أيضا|الآن|";
+    static const char NOT[] = "|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|"
+        "august|september|october|november|december|dr|doctor|medicare|medicaid|";
+    size_t n;
+    for (const char *p = low; ; p += n) {
+        bool same = false;
+        while (*p && !letter(*p)) p++;
+        for (size_t i = 0; i < sizeof(SAME) / sizeof(SAME[0]); i++) same = same || strncmp(p, SAME[i], strlen(SAME[i])) == 0;
+        if (!*p) return false;
+        if (same || is_word(p, HER, &n)) break;
+        if (!is_word(p, LEAD, &n)) return false;
+    }
+    for (const char *p = text + 1; *text && *p; p++) { /* "Mary", not "D1110", and not what begins a sentence or stands after "Dr." */
+        if (*p < 'A' || *p > 'Z' || p[1] < 'a' || p[1] > 'z' || p[-1] != ' ' || (p > text + 1 && strchr(".!?:", p[-2]))) continue;
+        if (!is_word(low + (p - text), NOT, &n) && !(p > text + 2 && strncasecmp(p - 3, "dr ", 3) == 0)) return false;
+    }
+    return true;
+}
+
+static void know_who(FdAgent *a, const char *text, const char *low, Known *k) {
+    Patient p;
     k->id = person_in(a->store, low, false, k->name, sizeof(k->name));
     k->whole = k->id != 0;
-    if (!k->id) k->id = person_in(a->store, low, true, k->name, sizeof(k->name));
+    bool several = s_found > 1;
+    if (!k->id) k->id = person_in(a->store, low, true, k->name, sizeof(k->name)), several = several || s_found > 1;
+    if (k->id || several || !a->about || !says_her(text, low) || fd_patient_get(a->store, a->about, &p) != FD_OK) return;
+    k->id = a->about;
+    k->whole = k->her = true;
+    snprintf(k->name, sizeof(k->name), "%s", p.name);
 }
 
 static void know_what(const char *text, Known *k) {
@@ -230,16 +280,58 @@ static void know_what(const char *text, Known *k) {
     field_in(low, k->field);
 }
 
+/* "Remember that Dr. Kim ...": what there is to remember, in the user's words. */
+static void know_kept(const char *text, const char *low, Known *k) {
+    static const char *const LEAD[] = { "remember that ", "remember: ", "keep in mind that ", "keep in mind: ", "تذكر أن ", "تذكّر أن " };
+    const char *from = text;
+    for (size_t i = 0; from == text && i < sizeof(LEAD) / sizeof(LEAD[0]); i++) {
+        const char *const at = strstr(low, LEAD[i]);
+        if (at) from = text + (at - low) + strlen(LEAD[i]);
+    }
+    if (strlen(from) < sizeof(k->what) && !strpbrk(from, "\"\\<>\n")) snprintf(k->what, sizeof(k->what), "%s", from);
+}
+
+/* Which lines of the memory these words are about: half of a line's longer words are here, whatever their endings. The
+ * number of the line if it is one, else 0; t gets all of them. */
+static fd_id_t known_line(const FdAgent *a, const char *low, FdStr *t) {
+    char keep[12000], is[900], w[40];
+    fd_id_t one = 0;
+    int lines = 0;
+    if (!fd_memory_list(a->store, keep, sizeof(keep))) return 0;
+    for (char *l = keep, *next; l && *l; l = next) {
+        if ((next = strchr(l, '\n')) != NULL) *next++ = '\0';
+        int all = 0, here = 0;
+        snprintf(is, sizeof(is), "%s", l + strcspn(l, " "));
+        lower(is);
+        for (const char *p = is; *p;) {
+            size_t n = 0;
+            while (letter(p[n])) n++;
+            snprintf(w, sizeof(w), "%.*s", (int)(n > 6 ? n - 2 : n), p);
+            if (n > 4) all++, here += strstr(low, w) != NULL;
+            p += n + (n == 0);
+        }
+        if (!here || here * 2 < all) continue;
+        one = lines++ ? 0 : strtoll(l, NULL, 10);
+        if (t) str_add(t, t->n ? ";" : ""), str_add(t, l + strcspn(l, " "));
+    }
+    return one;
+}
+
 static int line_of(const char *op) { /* the first line with this operation */
     int i = 0;
     while (!strstr(ASKED[i].call, op)) i++;
     return i;
 }
 
+/* "Remember that Jane Doe ..." belongs into her record. */
+static int line_as(int i, const Known *k) {
+    return k->id && strstr(ASKED[i].call, "\"remember\"") ? line_of("\"add_note\"") : i;
+}
+
 /* A line, ready to copy: with the day, the patient, for a new visit the time and the procedure too. */
 static void say_line(int i, const Known *k, FdStr *t) {
     const bool add = strstr(ASKED[i].call, "\"add_appointment\"") != NULL;
-    const bool look = strncmp(ASKED[i].call, "query ", 6) == 0;
+    const bool look = strncmp(ASKED[i].call, "query ", 6) == 0, keep = strstr(ASKED[i].call, "\"remember\"") != NULL;
     str_add(t, ASKED[i].what);
     str_add(t, " -> ");
     for (const char *p = ASKED[i].call; *p;) {
@@ -248,6 +340,7 @@ static void say_line(int i, const Known *k, FdStr *t) {
         const char *v = strncmp(at, "<day>", 5) == 0 ? k->day[0] || ASKED[i].kind != 'Q' ? k->day : "today"
                         : strncmp(at, "<name>", 6) == 0 && (k->whole || look) ? k->name
                         : strncmp(at, "<code>", 6) == 0 ? k->code : strncmp(at, "<which>", 7) == 0 ? k->field
+                        : strncmp(at, "<what>", 6) == 0 && keep ? k->what : strncmp(at, "<its number>", 12) == 0 ? k->line
                         : strncmp(at, "<HH:MM>", 7) == 0 && add ? k->time : "";
         str_addn(t, p, n);
         if (v[0]) str_add(t, v);
@@ -268,7 +361,7 @@ static void say_lines(const char *low, const Known *k, FdStr *t, FdStr *first) {
     int n = 0;
     for (int i = 0; n < 3 && (i = line_for(low, i, &had)) >= 0; i++, n++) {
         FdStr l = { 0 };
-        say_line(i, k, &l);
+        say_line(line_as(i, k), k, &l);
         char *const q = l.p ? strstr(l.p, " -> query {") : NULL, *const end = q ? strchr(q, '}') : NULL;
         const bool look = q && end && !first->n && low[0];
         if (look && k->id && !many && ASKED[i].kind == 'Q') {
@@ -310,10 +403,10 @@ static bool still_to_do(FdAgent *a, const char *low, FdStr *t) {
     FdStr days = { 0 };
     say_days(low, &days, k.day);
     free(days.p);
-    know_who(a, low, &k);
+    know_who(a, a->asked, low, &k);
     know_what(low, &k);
     for (int i = 0; !t->p && (i = line_for(low, i, &had)) >= 0; i++)
-        if (strstr(ASKED[i].call, "act {") && !((a->made >> i) & 1u)) say_line(i, &k, t);
+        if (strstr(ASKED[i].call, "act {") && !((a->made >> line_as(i, &k)) & 1u)) say_line(line_as(i, &k), &k, t);
     return t->p != NULL;
 }
 
@@ -351,6 +444,8 @@ static bool things(const char *low) { /* is it about the stock? */
 /* The question itself, with all that the model has to know for it. */
 static void ask(FdAgent *a, const char *text) {
     FdStr t = { 0 }, own = { 0 }, full = { 0 }, first = { 0 };
+    turn_end(a);
+    if (shrinks(a) && a->msgs.n > history_room(a)) (void)shrink(a, history_room(a), 0);
     const bool small = fd_chat_llm_is_local(&a->cfg.llm) && !few(a) && strlen(text) < 400; /* no file and no routine */
     char low[1200] = "";
     Known k = { 0 };
@@ -358,7 +453,7 @@ static void ask(FdAgent *a, const char *text) {
     if (small) {
         snprintf(low, sizeof(low), "%s", text);
         lower(low);
-        know_who(a, low, &k);
+        know_who(a, text, low, &k);
         if (!points(text) && !fits(low, ASKED[line_of("\"add_note\"")].words)) { /* a note stays in the user's words */
             spell_out(text, k.name, things(low), a->did, sizeof(a->did), &full);
             if (full.p && !full.oom) text = full.p;
@@ -366,8 +461,12 @@ static void ask(FdAgent *a, const char *text) {
             lower(low);
         }
         know_what(low, &k);
+        know_kept(text, low, &k);
     }
     snprintf(a->asked, sizeof(a->asked), "%s", text);
+    turn_begin(a, a->task_name[0] ? a->task_name : a->asked);
+    a->named = k.id != 0;
+    if (k.id) a->about = k.id;
     char day[48];
     /* Day, not minute: a finer stamp would stop answers being replayed. */
     str_add(&t, fd_local_fmt((fd_utc_t)time(NULL), "(Today is %A %Y-%m-%d", day, sizeof(day)));
@@ -376,18 +475,60 @@ static void ask(FdAgent *a, const char *text) {
     if (a->msgs.n == 0) a->stock_told[0] = '\0';
     a->blunt = false;
     add_typed(a, text, &t);
+    if (k.her) str_add(&t, "\n(The user means "), str_add(&t, k.name), str_add(&t, ".)");
+    FdStr known = { 0 };
+    const fd_id_t line = small ? known_line(a, low, &known) : 0;
+    if (line) snprintf(k.line, sizeof(k.line), "%lld", (long long)line);
+    const size_t before = t.n;
     say_lines(low, &k, &t, &first);
-    a->cut = a->msgs.n;
+    const bool knows = t.n == before && !first.n && question(low);
+    if (known.n && !fits(low, "forget|no longer|انس")) { /* right beside the question: a 2B model does not look back to the first message */
+        str_add(&t, knows ? "\n\n(The answer is known:" : "\n(You were told to remember:");
+        str_add(&t, known.p);
+        str_add(&t, knows ? ". Call no tool, just say it.)" : ")");
+    }
+    free(known.p);
+    a->cut = a->now = a->msgs.n;
     msg_open(a, "user");
     str_json(&a->msgs, t.p ? t.p : "");
     str_add(&a->msgs, "}");
     a->state = FD_AGENT_NEED_LLM;
     if (first.n && !first.oom && !a->cfg.llm.anthropic) look_first(a, first.p);
-    if (a->cut > history_room(a)) (void)fold_begin(a);
+    if (!shrinks(a) && a->cut > history_room(a)) (void)fold_begin(a);
     free(t.p);
     free(own.p);
     free(full.p);
     free(first.p);
+}
+
+/* /history, /memory, /forget 3: for the person alone, no model hears of it. */
+static bool about_talks(FdAgent *a, const char *text) {
+    char got[12000], err[300];
+    const bool talks = strcmp(text, "/history") == 0;
+    size_t n = 0;
+    a->reply[0] = '\0';
+    if (talks || strcmp(text, "/memory") == 0) {
+        const bool any = talks ? fd_talk_list(a->store, got, sizeof(got)) : fd_memory_list(a->store, got, sizeof(got));
+        fd_scrub(got);
+        if (any) fd_chat_sbadd(a->reply, sizeof(a->reply), &n, "%.*s\n\n", (int)whole(got, sizeof(a->reply) - 400), got);
+        fd_chat_sbadd(a->reply, sizeof(a->reply), &n, "%s",
+                      talks ? any ? T("/resume 12 goes on with number 12, /history delete 12 deletes it, /history delete all all of them.")
+                                  : T("There is no earlier conversation.")
+                            : any ? T("/forget 3 deletes number 3.") : T("Nothing yet. Say: remember that ..."));
+    } else if (strncmp(text, "/history delete ", 16) == 0) {
+        const fd_id_t id = strtoll(text + 16, NULL, 10);
+        if ((id <= 0 && strcmp(text + 16, "all") != 0) || fd_talk_delete(a->store, id > 0 ? id : 0) != FD_OK)
+            fd_agent_fail(a, "There is no such number.");
+        else {
+            if (id <= 0 || id == a->talk_id) a->talk_id = 0; /* what comes now is another one */
+            fd_chat_sbadd(a->reply, sizeof(a->reply), &n, "%s", T("Deleted."));
+        }
+    } else if (strncmp(text, "/forget ", 8) == 0) {
+        snprintf(got, sizeof(got), "{\"op\":\"forget\",\"id\":%lld}", strtoll(text + 8, NULL, 10));
+        if (!fd_desk_act(a->store, got, err, sizeof(err))) fd_agent_fail(a, "There is no such number.");
+        else fd_chat_sbadd(a->reply, sizeof(a->reply), &n, "%s", T("Deleted."));
+    } else return false;
+    return true;
 }
 
 void fd_agent_user(FdAgent *a, const char *text) {
@@ -400,12 +541,19 @@ void fd_agent_user(FdAgent *a, const char *text) {
     a->tried = a->saved = a->doubted = false;
     a->made = 0;
     a->did[0] = a->locked[0] = '\0';
-    if (!a->reader && strcmp(text, "/resume") == 0) {
-        if (!talk_back(a)) fd_agent_fail(a, "There is no earlier conversation with this model.");
+    if (!a->reader && strncmp(text, "/resume", 7) == 0 && (!text[7] || text[7] == ' ')) {
+        if (!talk_back(a, strtoll(text + 7, NULL, 10))) fd_agent_fail(a, "There is no earlier conversation that this AI may see.");
         return;
     }
+    if (!a->reader && about_talks(a, text)) return;
     if (!a->reader && strcmp(text, "/compact") == 0) {
         a->cut = a->msgs.n;
+        turn_end(a);
+        if (shrinks(a) && a->cut) {
+            (void)shrink(a, a->cut / 2, 0);
+            snprintf(a->reply, sizeof(a->reply), "%s", T("The model keeps the newest questions and answers, and short what came before."));
+            return;
+        }
         if (!fold_begin(a)) fd_agent_fail(a, "There is no conversation yet.");
         return;
     }
@@ -419,7 +567,12 @@ void fd_agent_user(FdAgent *a, const char *text) {
                          "Choose a model on this computer for it (settings, O).");
         return;
     }
-    if (!a->reader) text = task_text(a->store, text, &task);
+    snprintf(a->task_name, sizeof(a->task_name), "%s", "");
+    if (!a->reader) {
+        const char *const typed = text;
+        text = task_text(a->store, text, &task);
+        if (text != typed && !few(a)) snprintf(a->task_name, sizeof(a->task_name), "%.*s", (int)whole(typed, sizeof(a->task_name) - 1), typed);
+    }
     if (few(a) && points(text)) {
         fd_agent_fail(a, "Files stay on this computer: this AI gets only names and visit times. "
                          "Choose a model on this computer for them (settings, O).");
@@ -492,6 +645,14 @@ const char *fd_agent_request(FdAgent *a) {
         str_add(b, ",\"messages\":[{\"role\":\"system\",\"content\":");
         system_json(a, b);
         str_add(b, "},");
+        FdStr known = { 0 };
+        if (remembered(a, &known)) {
+            str_add(b, "{\"role\":\"user\",\"content\":");
+            str_json(b, known.p ? known.p : "");
+            str_add(b, "},{\"role\":\"assistant\",\"content\":\"I will.\"},");
+        }
+        b->oom = b->oom || known.oom;
+        free(known.p);
     }
     str_addn(b, a->msgs.p ? a->msgs.p : "", a->fold ? a->cut : a->msgs.n);
     if (a->fold) { /* the same beginning, so that nothing is read twice */

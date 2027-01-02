@@ -277,7 +277,9 @@ static void nuke(void) {
     SQL("INSERT INTO treatments(patient_id,code) VALUES(1,'D1110')");
     SQL("INSERT INTO ledger(patient_id,kind,amount_cents,treatment_id) VALUES(1,'charge',100,1)");
     fd_setting_set(s, "rooms", "3");
-    fd_setting_set(s, "last_talk_00001", "about Quicksilver");
+    fd_id_t talk = 0;
+    CHECK(fd_talk_add(s, &talk, "{\"q\":\"about Quicksilver\"}") && talk == 1, "something was said to the agent");
+    SQL("INSERT INTO memory(title) VALUES('Quicksilver comes on Mondays')");
     CHECK(sh("./fd_seed --db " DB " --force 2>&1 | grep -q 'is no demo clinic'") && HERE("2 1 1 1"), "made-up data never replaces a real clinic");
     CHECK(HERE("2 1 1 1") && !ARM() && has(err, "Sign in") && GO("", "", "", "") != FD_OK && GO("000000", "1234", "", "") != FD_OK, "nobody is signed in: no");
     fd_staff_set(s, "JD", "1234", err, sizeof(err));
@@ -306,7 +308,8 @@ static void nuke(void) {
     CHECK(HERE("0 0 0 0") && fd_store_query(s, "SELECT count(*) FROM ledger", true, v, sizeof(v)) == FD_OK && has(v, "\n0"), "no record is left");
     CHECK(two && fd_store_query(two, ALL, true, v, sizeof(v)) == FD_OK && has(v, "0 0 0 0"), "nor for the other desk");
     fd_store_close(two);
-    CHECK(fd_staff_check(s, "JD", "1234") && fd_setting_get(s, "rooms", v, sizeof(v)) && !fd_setting_get(s, "last_talk_00001", v, sizeof(v)),
+    CHECK(fd_staff_check(s, "JD", "1234") && fd_setting_get(s, "rooms", v, sizeof(v)) && !fd_talk_list(s, v, sizeof(v)) &&
+          !fd_memory_list(s, v, sizeof(v)),
           "sign-ins and settings stay, what was said to the agent does not");
     bool whole = false;
     fd_id_t next = 0;

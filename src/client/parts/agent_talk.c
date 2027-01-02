@@ -45,6 +45,12 @@ void fd_agent_reset(FdAgent *a) {
     a->work.said[0] = '\0';
     a->secret = false;
     a->front = 0;
+    a->now = a->kept = a->plain = 0;
+    a->talk_id = a->about = 0;
+    for (FdStr *const s[] = { &a->talk, &a->q, &a->calls, &a->said }, *const *p = s; p < s + 4; p++) {
+        free((*p)->p);
+        memset(*p, 0, sizeof(**p));
+    }
     split_drop(a);
 }
 
@@ -76,7 +82,261 @@ static const char k_fold[] =
  * of the others. */
 static size_t history_room(const FdAgent *a) {
     const size_t own = (size_t)(a->cfg.llm.ctx > 7000 ? a->cfg.llm.ctx - 6000 : 1000) * 3;
-    return fd_llm_is(&a->cfg.llm) && own < HISTORY_BYTES ? own : HISTORY_BYTES;
+    const size_t room = fd_llm_is(&a->cfg.llm) && own < HISTORY_BYTES ? own : HISTORY_BYTES;
+    return a->room && a->room < room ? a->room : room;
+}
+
+/* ---- the conversation in nobody's own form ----
+ * A line of JSON for each question that is over:
+ *   {"l":1,"h":0,"p":1001,"d":"Friday 2027-01-02","q":"What does Jane Doe owe?",
+ *    "c":[["query",{"patient":"Doe, Jane"},"Doe, Jane, patient_id 1001 ... owes $120"]],"a":"She owes $120."}
+ * l: what the model could see then, and so who may hear of it: 0 names and visit times, 1 all but contact data, 2 all.
+ * h: 1 = the person themselves wrote of contact data, or a file was read: that stays in the clinic unless the
+ * service may see contact data; 2 = a password is in it: for no service, and for no disk. p: the patient, d: the
+ * day, c: the calls that worked.
+ * They are told to the next model as calls, not in words: from a conversation without any a small one learns to
+ * answer without looking. */
+enum { TALK_MOST = 256 << 10, CALL_MOST = 900 };
+
+static int level(const FdAgent *a) { return few(a) ? 0 : a->cfg.contact ? 2 : 1; }
+
+/* The bytes of a text that go into most, whole characters only. */
+static size_t whole(const char *t, size_t most) {
+    size_t n = strlen(t);
+    if (n > most) for (n = most; n && ((unsigned char)t[n] & 0xC0) == 0x80;) n--;
+    return n;
+}
+
+static void str_none(FdStr *s) { if (s->p) s->p[s->n = 0] = '\0'; }
+
+static void lower(char *s);
+static bool fits(const char *low, const char *words);
+static bool points(const char *t);
+
+/* The present question is over, whatever became of it. */
+static void turn_end(FdAgent *a) {
+    FdStr *const t = &a->talk, all = { 0 }, out = { 0 };
+    char b[60], name[160];
+    if (!a->q.n) return;
+    if (a->reader) { str_none(&a->q); return; }
+    str_add(&all, a->q.p);
+    str_add(&all, "\n");
+    if (a->said.n) str_add(&all, a->said.p);
+    if (!all.oom) {
+        const bool typed = strip(all.p, &out) > 0;
+        lower(all.p);
+        static const char *const FILES[] = { "[\"read\",", "[\"find\",", "[\"edit\",", "[\"write\"," };
+        bool file = points(a->q.p); /* it was opened to a model of the clinic, and to no other */
+        for (size_t i = 0; i < 4 && a->calls.n; i++) file = file || strstr(a->calls.p, FILES[i]);
+        const int home = a->secret ? 2 : fd_chat_llm_is_local(&a->cfg.llm) && (typed || file || fits(all.p, "allerg|حساسي|تحسس"));
+        if (!a->named) a->about = a->whose ? a->whose : a->said.n ? person_in(a->store, all.p + a->q.n, false, name, sizeof(name)) : 0;
+        str_add(t, a->head);
+        snprintf(b, sizeof(b), ",\"h\":%d,\"p\":%lld,\"q\":", home, (long long)a->about);
+        str_add(t, b);
+        str_json(t, a->q.p);
+        str_add(t, ",\"c\":[");
+        if (a->calls.n) str_add(t, a->calls.p);
+        str_add(t, "],\"a\":");
+        str_json(t, a->said.n ? a->said.p : "");
+        str_add(t, "}\n");
+    }
+    free(all.p);
+    free(out.p);
+    str_none(&a->q);
+    /* ponytail: a day's talk fits; of a longer one the older half is left to the database */
+    const char *const half = t->n > TALK_MOST && !t->oom ? strchr(t->p + t->n / 2, '\n') : NULL;
+    const size_t gone = half ? (size_t)(half - t->p) + 1 : 0;
+    if (gone && gone <= a->kept) {
+        memmove(t->p, t->p + gone, t->n - gone + 1);
+        t->n -= gone;
+        a->kept -= gone;
+    }
+}
+
+static void turn_begin(FdAgent *a, const char *q) {
+    char day[48];
+    turn_end(a);
+    str_none(&a->calls);
+    str_none(&a->said);
+    str_add(&a->q, q);
+    snprintf(a->head, sizeof(a->head), "{\"l\":%d,\"d\":\"%s\"", level(a),
+             fd_local_fmt((fd_utc_t)time(NULL), "%A %Y-%m-%d", day, sizeof(day)));
+}
+
+/* One call of it that worked. */
+static void turn_call(FdAgent *a, const char *name, const JNode *in, const char *out) {
+    FdStr *const c = &a->calls, r = { 0 };
+    if (!name || !in || in->raw_len > 2000 || c->n > 12000) return;
+    str_add(c, c->n ? ",[" : "[");
+    str_json(c, name);
+    str_add(c, ",");
+    const size_t from = c->n;
+    str_addn(c, in->raw, in->raw_len);
+    for (size_t i = from; i < c->n; i++) if (c->p[i] == '\n' || c->p[i] == '\r') c->p[i] = ' '; /* one line for all */
+    str_add(c, ",");
+    str_addn(&r, out, whole(out, CALL_MOST));
+    str_json(c, r.p ? r.p : "");
+    str_add(c, "]");
+    free(r.p);
+}
+
+/* One question in the form of the present model. fresh: one of the newest two, whole; older ones are cut short. */
+static void turn_tell(const FdAgent *a, const JNode *t, bool fresh, FdStr *s) {
+    const bool anthropic = a->cfg.llm.anthropic;
+    const char *const q = j_str(t, "q"), *const d = j_str(t, "d"), *const said = j_str(t, "a");
+    const JNode *const c = jd_get(t, "c");
+    const size_t most = fresh ? 2000 : 400, calls = c && c->type == JJ_ARR ? c->n_items : 0;
+    char day[48], id[40];
+    double l = 0;
+    FdStr w = { 0 };
+    if (!q) return;
+    (void)j_num(t, "l", &l);
+    str_add(s, "{\"role\":\"user\",\"content\":");
+    if (d && strcmp(d, fd_local_fmt((fd_utc_t)time(NULL), "%A %Y-%m-%d", day, sizeof(day))) != 0) {
+        str_add(&w, "(That was on "); /* its "tomorrow" is another one */
+        str_add(&w, d);
+        str_add(&w, ")\n");
+    }
+    str_addn(&w, q, whole(q, most));
+    str_json(s, w.p ? w.p : "");
+    str_add(s, "}");
+    /* the calls of a service that gets names and times only have another form */
+    for (size_t i = fresh || calls < 2 ? 0 : calls - 2; i < calls && (l > 0) == !few(a); i++) {
+        const JNode *const one = c->items[i];
+        if (one->type != JJ_ARR || one->n_items != 3 || !jd_is_str(one->items[0]) || one->items[1]->type != JJ_OBJ ||
+            !jd_is_str(one->items[2])) continue;
+        snprintf(id, sizeof(id), "\"c%zu\"", (size_t)(one->raw - a->talk.p));
+        str_add(s, anthropic ? ",{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":"
+                             : ",{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":");
+        str_add(s, id);
+        str_add(s, anthropic ? ",\"name\":" : ",\"type\":\"function\",\"function\":{\"name\":");
+        str_json(s, one->items[0]->s);
+        str_add(s, anthropic ? ",\"input\":" : ",\"arguments\":");
+        w.n = 0;
+        str_addn(&w, one->items[1]->raw, one->items[1]->raw_len);
+        if (anthropic) str_add(s, w.p ? w.p : "{}");
+        else str_json(s, w.p ? w.p : "{}");
+        str_add(s, anthropic ? "}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":"
+                             : "}}]},{\"role\":\"tool\",\"tool_call_id\":");
+        str_add(s, id);
+        str_add(s, ",\"content\":");
+        w.n = 0;
+        str_addn(&w, one->items[2]->s, whole(one->items[2]->s, fresh ? CALL_MOST : 200));
+        str_json(s, w.p ? w.p : "");
+        str_add(s, anthropic ? "}]}" : "}");
+    }
+    str_add(s, ",{\"role\":\"assistant\",\"content\":"); /* many models insist on taking turns */
+    w.n = 0;
+    str_addn(&w, said && said[0] ? said : "(This was not finished.)", said && said[0] ? whole(said, most) : 24);
+    str_json(s, w.p ? w.p : "");
+    str_add(s, "}");
+    if (w.oom) s->oom = true;
+    free(w.p);
+}
+
+/* a->msgs anew: the questions so far that this model may hear of, as many of the newest as go into room bytes, the
+ * last one in any case. Returns how many are not for it. */
+static int talk_tell(FdAgent *a, size_t room) {
+    enum { MOST = 64 };
+    FdStr part[MOST] = { { 0 } };
+    const bool home = fd_chat_llm_is_local(&a->cfg.llm);
+    int n = 0, not = 0;
+    size_t all = 0;
+    a->secret = false;
+    for (size_t end = a->talk.oom ? 0 : a->talk.n, at; end; end = at) {
+        for (at = end - 1; at && a->talk.p[at - 1] != '\n';) at--;
+        size_t pos = at;
+        double l = 2, h = 2;
+        JNode *const t = json_parse_at(a->talk.p, &pos);
+        (void)j_num(t, "l", &l);
+        (void)j_num(t, "h", &h);
+        if (l > level(a) || (!home && (h > 1 || (h > 0 && !a->cfg.contact)))) not++;
+        else if (n < MOST && (n == 0 || all < room)) {
+            turn_tell(a, t, n < 2, &part[n]);
+            all += part[n].n;
+            if (n == 0 || all <= room) n++, a->secret = a->secret || h > 1;
+            else free(part[n].p), part[n] = (FdStr){ 0 };
+        }
+        jnode_free(t);
+    }
+    free(a->msgs.p);
+    memset(&a->msgs, 0, sizeof(a->msgs));
+    while (n--) {
+        if (a->msgs.n && part[n].n) str_add(&a->msgs, ",");
+        if (part[n].n) str_add(&a->msgs, part[n].p);
+        a->msgs.oom = a->msgs.oom || part[n].oom;
+        free(part[n].p);
+    }
+    a->cut = a->now = a->msgs.n;
+    return not;
+}
+
+void fd_agent_tell(const FdAgent *a, void (*on)(char who, const char *text)) {
+    for (size_t at = 0; at < a->talk.n;) {
+        JNode *const t = json_parse_at(a->talk.p, &at);
+        const char *const q = j_str(t, "q"), *const said = j_str(t, "a");
+        if (!t) return;
+        if (q) on('\1', q);
+        if (said && said[0]) on('\2', said);
+        jnode_free(t);
+        at += strspn(a->talk.p + at, "\n");
+    }
+}
+
+/* ---- room for a model of the clinic ---- */
+
+static bool shrinks(const FdAgent *a) { return fd_chat_llm_is_local(&a->cfg.llm) && !a->cfg.llm.anthropic; }
+
+static JNode *talk_read(const char *msgs, FdStr *j);
+
+/* These messages once more, of what a call gave only most bytes. remind: with the request that stands under it. */
+static void cut_short(FdAgent *a, const char *msgs, size_t n, size_t most, bool remind) {
+    FdStr part = { 0 }, j = { 0 }, w = { 0 };
+    str_addn(&part, msgs, n);
+    JNode *const m = n && !part.oom ? talk_read(part.p, &j) : NULL;
+    for (size_t i = 0; m && m->type == JJ_ARR && i < m->n_items; i++) {
+        const JNode *const o = m->items[i];
+        const char *const id = j_str(o, "tool_call_id"), *const said = j_str(o, "content");
+        const char *const ask = said && remind ? strstr(said, "\n\nThe user's request was: ") : NULL;
+        if (a->msgs.n) str_add(&a->msgs, ",");
+        if (!id || !said || strlen(said) <= most + (ask ? strlen(ask) : 0)) {
+            str_addn(&a->msgs, o->raw, o->raw_len);
+            continue;
+        }
+        w.n = 0;
+        str_addn(&w, said, whole(said, most));
+        str_add(&w, "\n(Cut short here to save room. Ask again if the rest is needed.)");
+        if (ask) str_add(&w, ask);
+        str_add(&a->msgs, "{\"role\":\"tool\",\"tool_call_id\":");
+        str_json(&a->msgs, id);
+        str_add(&a->msgs, ",\"content\":");
+        str_json(&a->msgs, w.p ? w.p : "");
+        str_add(&a->msgs, "}");
+    }
+    jnode_free(m);
+    free(part.p);
+    free(j.p);
+    free(w.p);
+}
+
+/* Shorter at once, without a word of the model. The questions before come from a->talk, newest first. Of the present
+ * one its words and the last step stay; what the calls between gave is cut short, and of the last one all but last
+ * bytes. False: that saved nothing. */
+static bool shrink(FdAgent *a, size_t room, size_t last) {
+    const FdStr old = a->msgs;
+    const size_t now = a->q.n && a->now < old.n ? a->now : old.n, cut = a->cut > now && a->cut < old.n ? a->cut : now;
+    const bool secret = a->secret;
+    memset(&a->msgs, 0, sizeof(a->msgs));
+    (void)talk_tell(a, room / 2);
+    if (now < old.n) {
+        a->secret = a->secret || secret;
+        cut_short(a, old.p + now, cut - now, 600, false);
+        a->cut = a->msgs.n;
+        cut_short(a, old.p + cut, old.n - cut, last, true);
+    }
+    free(old.p);
+    a->shrunk++;
+    return a->msgs.n < old.n;
 }
 
 static bool fold_begin(FdAgent *a) {
@@ -182,6 +442,7 @@ static void fold_end(FdAgent *a, const char *sum) {
     free(old.p);
     free(t.p);
     a->cut = 0; /* not twice for the same step */
+    a->shrunk++;
     a->fold = false;
 }
 
@@ -192,13 +453,18 @@ void fd_agent_fail(FdAgent *a, const char *why) {
         "context window", "context_length", "prompt is too long" };
     for (size_t i = 0; i < sizeof(FULL) / sizeof(FULL[0]); i++) {
         if (!strstr(why, FULL[i])) continue;
+        const size_t was = a->msgs.n;
+        if (shrinks(a) && a->state == FD_AGENT_NEED_LLM && shrink(a, was / 2, 1500)) { /* it has less room than it says */
+            a->room = was > 4500 ? was / 3 * 2 : 3000;
+            return;
+        }
         if (a->fold && a->msgs.n > a->cut) { /* even that is too long: without it, then */
-            char *last = strdup(a->reply);
+            char *last = strndup(a->reply, a->plain);
             fold_end(a, last ? last : "");
             free(last);
             return;
         }
-        if (a->state == FD_AGENT_NEED_LLM && fold_begin(a)) return;
+        if (a->state == FD_AGENT_NEED_LLM && !shrinks(a) && fold_begin(a)) return;
         fd_agent_reset(a);
         why = "The conversation outgrew the model's context window and was "
               "cleared: ask again. If this repeats, give the model a "
@@ -260,7 +526,7 @@ static size_t date_at(const char *p, int *year) {
 /* Takes out telephone, insurance and other long numbers, days and years of birth, and
  * e-mail addresses. The day of a visit stays. What else a person writes goes as it is:
  * no program can tell "allergic to penicillin" from a name, and the settings say so. */
-static const char *withhold(FdAgent *a, const char *text, FdStr *out) {
+static int strip(const char *text, FdStr *out) { /* how many it took out */
     const time_t now = time(NULL);
     struct tm t;
     int cut = 0;
@@ -294,6 +560,11 @@ static const char *withhold(FdAgent *a, const char *text, FdStr *out) {
         else str_addn(out, p, len = len ? len : 1);
         p += len;
     }
+    return cut;
+}
+
+static const char *withhold(FdAgent *a, const char *text, FdStr *out) {
+    const int cut = strip(text, out);
     size_t n = strlen(a->did);
     if (cut) fd_chat_sbadd(a->did, sizeof(a->did), &n, T("%d numbers, birth dates or addresses you wrote stayed here\n"), cut);
     return out->p ? out->p : "";
@@ -358,7 +629,9 @@ bool fd_agent_add(FdAgent *a, const char *text) {
     if (a->state != FD_AGENT_NEED_LLM || !a->cut || tail_is_user(a) || n < 2 || (few(a) && points(text)) ||
         (a->cfg.llm.anthropic && strcmp(a->msgs.p + n - 2, "]}") != 0)) return false;
     str_add(&t, "(The user writes while you work:)\n");
-    add_typed(a, few(a) ? withhold(a, text, &own) : text, &t);
+    if (few(a)) text = withhold(a, text, &own);
+    add_typed(a, text, &t);
+    if (a->q.n) str_add(&a->q, "\n"), str_add(&a->q, text);
     free(own.p);
     if (a->cfg.llm.anthropic) { /* into the turn with the results */
         a->msgs.p[a->msgs.n = n - 2] = '\0';
@@ -374,79 +647,75 @@ bool fd_agent_add(FdAgent *a, const char *text) {
     return true;
 }
 
-/* The last conversation, for the next start of the program: beside the settings,
- * where no query of the model gets to. */
-/* Each answer adds a part of its own, last_talk_00001 and so on: to write the whole
- * talk again every time wears out the disk. last_talk_at says what there is; when the
- * talk does not begin like that (a new one, a summary, another program's), all goes anew. */
+/* What is new of the conversation goes to the database, where no query of the model gets to: only what is new, to
+ * write all of it again every time wears out the disk. */
 void fd_agent_keep(FdAgent *a) {
-    FdStr t = { 0 };
-    char at[120] = "", key[40], sum[65] = "", now[65] = "", model[600];
-    size_t n = 0;
-    int parts = 0;
-    if (a->state != FD_AGENT_IDLE || a->failed || !a->msgs.n || a->msgs.oom || a->secret) return;
-    str_add(&t, "{\"url\":");
-    str_json(&t, a->cfg.llm.url);
-    str_add(&t, ",\"model\":");
-    str_json(&t, a->cfg.llm.model);
-    str_add(&t, few(a) ? ",\"few\":true,\"reply\":" : ",\"reply\":");
-    str_json(&t, a->reply);
-    str_add(&t, "}");
-    if (fd_setting_get(a->store, "last_talk_at", at, sizeof(at)) && sscanf(at, "%zu %d %64s", &n, &parts, sum) == 3 &&
-        n <= a->msgs.n) fd_sha256_hex(a->msgs.p, n, now);
-    if (!t.oom && fd_txn_begin(a->store) == FD_OK) {
-        if (!now[0] || strcmp(now, sum) != 0) {
-            (void)fd_store_exec(a->store, "DELETE FROM settings WHERE k GLOB 'last_talk*'", NULL, 0, NULL, NULL, 0);
-            n = 0;
-            parts = 0;
-        }
-        if (n < a->msgs.n) {
-            snprintf(key, sizeof(key), "last_talk_%05d", ++parts);
-            fd_setting_set(a->store, key, a->msgs.p + n);
-        }
-        fd_sha256_hex(a->msgs.p, a->msgs.n, now);
-        snprintf(at, sizeof(at), "%zu %d %s", a->msgs.n, parts, now);
-        fd_setting_set(a->store, "last_talk_at", at);
-        fd_setting_set(a->store, "last_talk", t.p);
-        fd_used_add(a->store, used_name(&a->cfg.llm, model, sizeof(model)));
-        (void)fd_txn_commit(a->store);
+    char model[600];
+    if (a->state != FD_AGENT_IDLE || a->failed) return;
+    turn_end(a);
+    if (a->talk.oom || a->kept >= a->talk.n || fd_txn_begin(a->store) != FD_OK) return;
+    const size_t was = a->kept;
+    const fd_id_t id = a->talk_id;
+    bool ok = true;
+    for (char *p = a->talk.p + a->kept, *e; ok && (e = strchr(p, '\n')) != NULL; p = e + 1) {
+        size_t pos = 0;
+        double h = 2;
+        *e = '\0';
+        JNode *const t = json_parse_at(p, &pos);
+        (void)j_num(t, "h", &h);
+        ok = h > 1 || fd_talk_add(a->store, &a->talk_id, p); /* a password is for no disk */
+        jnode_free(t);
+        *e = '\n';
+        a->kept = (size_t)(e - a->talk.p) + 1;
     }
-    free(t.p);
+    fd_used_add(a->store, used_name(&a->cfg.llm, model, sizeof(model)));
+    if (!ok) fd_txn_rollback(a->store);
+    if (!ok || fd_txn_commit(a->store) != FD_OK) a->kept = was, a->talk_id = id;
 }
 
-static bool talk_back(FdAgent *a) {
-    enum { MOST = 4 << 20 };
-    char *b = (char *)malloc(MOST), key[40];
-    FdStr all = { 0 };
-    size_t pos = 0;
-    JNode *o = b && fd_setting_get(a->store, "last_talk", b, MOST) ? json_parse_at(b, &pos) : NULL;
-    JNode *own = NULL;
-    const JNode *m = jd_get(o, "msgs"); /* in one piece until December 2026 */
-    if (o && !m) {
-        str_add(&all, "[");
-        for (int i = 1; snprintf(key, sizeof(key), "last_talk_%05d", i) > 0 && fd_setting_get(a->store, key, b, MOST); i++)
-            str_add(&all, b);
-        str_add(&all, "]");
-        pos = 0;
-        m = own = all.oom ? NULL : json_parse_at(all.p, &pos);
+/* Back to an earlier conversation, with whatever model. False: there is none, or none of it is for this one. */
+static bool talk_back(FdAgent *a, fd_id_t id) {
+    FdStr t = { 0 };
+    const bool ok = fd_talk_get(a->store, &id, &t);
+    fd_agent_reset(a);
+    if (!ok) { free(t.p); return false; }
+    a->talk = t;
+    a->kept = t.n;
+    a->talk_id = id;
+    const int not = talk_tell(a, history_room(a) / 2);
+    size_t at = t.n - 1, n = 0;
+    while (at && t.p[at - 1] != '\n') at--;
+    JNode *const last = json_parse_at(t.p, &at);
+    const char *const said = j_str(last, "a");
+    double p = 0;
+    if (j_num(last, "p", &p) && p >= 1 && p < 9e15) a->about = (fd_id_t)p;
+    snprintf(a->reply, sizeof(a->reply), "%s", said ? said : "");
+    fd_scrub(a->reply);
+    a->plain = strlen(a->reply);
+    jnode_free(last);
+    if (not) fd_chat_sbadd(a->did, sizeof(a->did), &n, T("%d earlier questions are not for this AI: it is not told of them"), not);
+    if (a->msgs.n) return true;
+    fd_agent_reset(a);
+    return false;
+}
+
+int fd_agent_switch(FdAgent *a, const FdAgentCfg *cfg) {
+    const FdAgentCfg to = *cfg;
+    if (a->state == FD_AGENT_CONFIRM) fd_agent_confirm(a, false);
+    turn_end(a); /* still under the rules of before */
+    free(a->held);
+    free(a->typed);
+    a->held = a->typed = NULL;
+    split_drop(a);
+    a->plan[0] = '\0';
+    a->pass = a->fold = false;
+    a->state = FD_AGENT_IDLE;
+    a->room = 0;
+    a->front = a->work_told = 0;
+    a->cfg = to;
+    if (!fd_chat_llm_is_local(&to.llm)) { /* what was opened by @ was opened to a model of the clinic */
+        memset(a->work.now, 0, sizeof(a->work.now));
+        a->work.said[0] = '\0';
     }
-    const char *url = j_str(o, "url"), *model = j_str(o, "model"), *reply = j_str(o, "reply");
-    double was_few = 0;
-    (void)j_num(o, "few", &was_few);
-    /* thoughts are signed for one model, and each wire has its own form; and what was
-     * said when a model got everything is not for one that gets names and times */
-    const bool ok = m && m->type == JJ_ARR && m->n_items && url && model && reply && (was_few != 0) == few(a) &&
-                    strcmp(url, a->cfg.llm.url) == 0 && strcmp(model, a->cfg.llm.model) == 0;
-    if (ok) {
-        fd_agent_reset(a);
-        str_addn(&a->msgs, m->raw + 1, m->raw_len - 2);
-        if (a->cfg.llm.anthropic) thoughts_out(a); /* the instructions may be other ones by now */
-        snprintf(a->reply, sizeof(a->reply), "%s", reply);
-        fd_scrub(a->reply);
-    }
-    jnode_free(own);
-    jnode_free(o);
-    free(all.p);
-    free(b);
-    return ok;
+    return talk_tell(a, history_room(a) / 2);
 }

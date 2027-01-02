@@ -77,13 +77,14 @@ static const char *call(const char *tool, const char *input) {
 
 /* The conversation as it lies on the disk. */
 static const char *talk(int *parts) {
-    static char b[200000];
-    char k[40];
-    size_t n = 0;
-    b[0] = '\0';
-    for (*parts = 0; snprintf(k, sizeof(k), "last_talk_%05d", *parts + 1) > 0 && fd_setting_get(g_s, k, b + n, sizeof(b) - n); ++*parts)
-        n += strlen(b + n);
-    return b;
+    static FdStr b;
+    fd_id_t last = 0;
+    b.n = 0;
+    str_add(&b, "");
+    (void)fd_talk_get(g_s, &last, &b);
+    *parts = 0;
+    for (const char *p = b.p; (p = strchr(p, '\n')) != NULL; p++) ++*parts;
+    return b.p;
 }
 
 static void answer(const char *text) {
@@ -677,7 +678,6 @@ static void test_hostile(void) {
 }
 
 static void test_talk(void) {
-    char say2[4000];
     printf("-- a long conversation --\n");
     fd_agent_user(&A, "first question");
     answer("first answer");
@@ -699,13 +699,13 @@ static void test_talk(void) {
     answer("third answer");
     fd_agent_keep(&A);
     int parts;
-    CHECK(strcmp(talk(&parts), A.msgs.p) == 0 && parts == 2 && fd_setting_get(g_s, "last_talk_00002", say2, sizeof(say2)) &&
-          has(say2, "third question") && !has(say2, "second question"), "only what is new is written");
+    CHECK(strcmp(talk(&parts), A.talk.p) == 0 && parts == 3 && has(A.talk.p, "first question") && has(A.talk.p, "third answer"),
+          "only what is new is written, and what was summed up is there whole");
     fd_agent_keep(&A);
     (void)talk(&parts);
     fd_agent_reset(&A);
     fd_agent_user(&A, "/resume");
-    CHECK(parts == 2 && strcmp(A.reply, "third answer") == 0 && has(A.msgs.p, "second question") && has(A.msgs.p, "third question"),
+    CHECK(parts == 3 && strcmp(A.reply, "third answer") == 0 && has(A.msgs.p, "second question") && has(A.msgs.p, "third question"),
           "and all of it comes back");
     char q[200], q2[200];
     bool cut;
@@ -718,10 +718,17 @@ static void test_talk(void) {
     CHECK(strcmp(q, q2) == 0, "settings that did not change are not written");
     fd_store_query(g_s, "SELECT v FROM settings", false, q, sizeof(q));
     CHECK(has(q, "not available"), "where no query gets to");
+    fd_store_query(g_s, "SELECT said FROM talks", false, q, sizeof(q));
+    CHECK(has(q, "not available"), "nor to what was said");
     snprintf(A.cfg.llm.model, sizeof(A.cfg.llm.model), "another");
     fd_agent_reset(&A);
     fd_agent_user(&A, "/resume");
-    CHECK(A.failed && has(A.reply, "no earlier conversation"), "not with another model");
+    CHECK(!A.failed && strcmp(A.reply, "third answer") == 0 && has(A.msgs.p, "second question") && has(A.msgs.p, "third question"),
+          "with another model, too");
+    fd_agent_user(&A, "/history delete all");
+    fd_agent_reset(&A);
+    fd_agent_user(&A, "/resume");
+    CHECK(A.failed && has(A.reply, "no earlier conversation"), "but not what was deleted");
 
     /* in the middle of a turn: the newest result stays word for word */
     char say[1000];

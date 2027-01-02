@@ -56,7 +56,7 @@ static const struct { char kind; const char *words, *what, *call; } ASKED[] = { 
     { 'T', "to-do list|todo list|open tasks|which tasks|what tasks|المهام",
       "open tasks",
       "query {\"sql\":\"SELECT task_id,title,due_date FROM tasks WHERE NOT done\"}" },
-    { 'T', "remind|don't forget|to-do|todo|my list|the list|ذكرني|ذكّرني|تذكير",
+    { 'T', "remind|remember to|don't forget|to-do|todo|my list|the list|ذكرني|ذكّرني|تذكير",
       "a reminder, something to do",
       "act {\"ops\":[{\"op\":\"add_task\",\"title\":\"<what>\",\"due_date\":\"<day>\"}]}" },
     { 'S', "not show|n't show|no-show|no show|never came|did not come|didn't come|not come yesterday|did not turn up|didn't turn up|لم يحضر|لم تحضر|لم يأت|"
@@ -119,6 +119,12 @@ static const struct { char kind; const char *words, *what, *call; } ASKED[] = { 
     { 'P', "phone|number is|new number|mobile|هاتف|جوال",
       "a new phone number",
       "act {\"ops\":[{\"op\":\"update_patient\",\"patient_name\":\"<name>\",\"phone\":\"<number>\"}]}" },
+    { 'P', "forget&!n't forget&!forgett|no longer true|انسَ|انسى أن|انس أن",
+      "what you remember is no longer so",
+      "act {\"ops\":[{\"op\":\"forget\",\"id\":<its number>}]}" },
+    { 'P', "remember&!remember to|from now on|keep in mind|تذكر أن|تذكّر أن|من الآن فصاعد",
+      "to remember for good, about the clinic and no patient",
+      "act {\"ops\":[{\"op\":\"remember\",\"title\":\"<what>\"}]}" },
     { 'M', "claim|مطالبة",
       "a claim to an insurer",
       "act {\"ops\":[{\"op\":\"add_claim\",\"patient_name\":\"<name>\",\"payer\":\"<insurer>\","
@@ -371,6 +377,19 @@ static int file_tool(const char *name) {
 
 static bool own_text(FdStore *store, const char *name, FdStr *out);
 
+static int strip(const char *text, FdStr *out);
+
+/* What a person told it to remember. A service gets it with the instructions. A model of the clinic reads it after
+ * them, as the first thing that was said: its instructions lie on the disk, readable for anybody (fd_llm.c, beginning). */
+static bool remembered(const FdAgent *a, FdStr *t) {
+    char keep[12000];
+    if (few(a) || !fd_memory_list(a->store, keep, sizeof(keep))) return false;
+    str_add(t, "To remember in every conversation, each with its number:\n");
+    if (fd_chat_llm_is_local(&a->cfg.llm) || a->cfg.contact) str_add(t, keep);
+    else (void)strip(keep, t);
+    return true;
+}
+
 static void system_json(const FdAgent *a, FdStr *s) {
     FdStr t = { 0 }, own = { 0 };
     str_add(&t, few(a) ? k_few_system : k_system);
@@ -393,6 +412,7 @@ static void system_json(const FdAgent *a, FdStr *s) {
         str_add(&t, own.p);
         free(own.p);
     }
+    if (a->cfg.llm.anthropic) str_add(&t, "\n\n"), (void)remembered(a, &t);
     if (fd_arabic)
         str_add(&t, "\n\nThe user works in Arabic. Write every answer in clear Modern Standard "
                     "Arabic. Tool names, fields, status words, codes, dates and digits (0-9) stay "

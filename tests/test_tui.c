@@ -321,7 +321,7 @@ static void test_auto(void) {
 
     FdAuto t = { .what = "her number is new", .due_utc = time(NULL) - 5, .minutes = 10 };
     pid_t p = serve(CALL, 2, false, NULL, l->url, sizeof(l->url));
-    (void)fd_setting_get(g_data.store, "last_talk_at", talk, sizeof(talk));
+    CHECK(fd_talk_list(g_data.store, talk, sizeof(talk)), "a person has talked to it");
     CHECK(fd_auto_save(g_data.store, &t) == FD_OK, "one is due");
     keys("<f7>she has a");
     auto_wait();
@@ -342,7 +342,7 @@ static void test_auto(void) {
     g_plan_ms = 0;
     keys("y");
     CHECK(settle(NULL) && is(PHONE, "+20 100 555 9999") && strcmp(auto_state(), "done") == 0 && !g_auto.t.auto_id, "Y saves it, and it is done");
-    (void)fd_setting_get(g_data.store, "last_talk_at", now, sizeof(now));
+    (void)fd_talk_list(g_data.store, now, sizeof(now));
     CHECK(strcmp(now, talk) == 0, "/resume still means what a person talked about");
     CHECK(served(p), "two questions");
     keys("<f1>aAutomated<enter>22");
@@ -1459,6 +1459,13 @@ static void test_folders(void) {
     const size_t said = g_data.msg_count;
     keys("/reset<enter>/resume<enter>");
     CHECK(said > 3 && g_agent.msgs.n && sees("One note was changed."), "/resume brings the last conversation back");
+    keys("/history<enter>");
+    CHECK(sees("a question") && sees("/resume 12"), "/history lists it");
+    g_cf = g_agent.cfg;
+    snprintf(g_cf.llm.model, sizeof(g_cf.llm.model), "another-model");
+    cf_save(&g_app);
+    CHECK(strcmp(g_agent.cfg.llm.model, "another-model") == 0 && g_agent.talk.n && strstr(g_agent.msgs.p, "You are welcome.") &&
+          sees("One note was changed."), "another model in the settings: the conversation goes on, here and for the model");
     fd_os_path("build/run/files", full, sizeof(full));
     snprintf(v, sizeof(v), "look at @%s/My P<tab>", full);
     keys("/reset<enter>");

@@ -151,7 +151,7 @@ static bool build(sqlite3 *to, sqlite3 *src, sqlite3 *was) {
     while (ok && (rc = sqlite3_step(st)) == SQLITE_ROW) ok = rows_in(to, src, text_at(st, 0), "1");
     sqlite3_finalize(st);
     return ok && rc == SQLITE_DONE && rows_in(to, src, "settings", FROM_COPY) &&
-           (!was || rows_in(to, was, "settings", "NOT " FROM_COPY " AND k<>'folders_upto' AND k NOT GLOB 'last_talk*'")) &&
+           (!was || rows_in(to, was, "settings", "NOT " FROM_COPY " AND k<>'folders_upto' AND k NOT GLOB 'last_talk*'")) && /* of 1.1 and before */
            run(to, "COMMIT");
 }
 

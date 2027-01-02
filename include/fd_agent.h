@@ -28,8 +28,14 @@
  * the clinic db for a day: a request body contains every tool result it
  * depends on, so an identical body means unchanged data.
  *
- * A conversation that outgrows the model's window is summed up by the model
- * (`fold`): one more request, which hosts send like any other.
+ * A conversation that outgrows the model's window is made shorter. For a model of the clinic
+ * the program does it, at once and without asking it (`shrink`): small ones lost the thread
+ * over their own summaries. A service sums it up itself (`fold`): one more request, which hosts
+ * send like any other.
+ *
+ * Beside the messages in the model's own form, each question is kept in nobody's form (`talk`):
+ * what was asked, done and answered, and who may hear of it. From that fd_agent_switch tells
+ * another model the conversation so far, and /resume and the list of earlier ones live on it.
  *
  * A model that is not on this computer, nor on another one of the clinic, is an
  * outside one. Unless a person allows more, it has an agent of its own kind: no SQL,
@@ -130,12 +136,24 @@ typedef struct FdAgent {
     FdWork   work;           /* what is open to it now                      */
     uint64_t work_told;      /* and what of that the model knows            */
     size_t cut;              /* the newest message begins here in msgs      */
+    size_t now;              /* and here the present question               */
+    size_t room;             /* bytes that the model turned out to take; 0 = as its settings say */
+    unsigned shrunk;         /* how often something of msgs was left out    */
+    FdStr  talk;             /* the conversation, a line of JSON for each question: agent_talk.c */
+    size_t kept;             /* so much of it is in the database ...        */
+    fd_id_t talk_id;         /* ... under this number, 0 = nothing yet      */
+    FdStr  q, calls, said;   /* the present question, for talk: its words, what was done, the answer */
+    char   head[80];         /* and how its line begins                     */
+    size_t plain;            /* so much of reply is the model's: the rest it must not see */
+    fd_id_t about;           /* the patient they talk about, 0 = none or several */
+    bool   named;            /* and the present question says so            */
     bool   fold;             /* the next request sums up all before cut     */
     bool   tried, saved;     /* in this turn a change was not made; one was  */
     bool   doubted;          /* the last one was sent back to the model      */
     fd_id_t whose;           /* the patient last looked up in this turn      */
     char   nobody[80];       /* a name that was looked for in this turn and is no patient's */
     char   asked[2048];      /* what the person wrote, for after that       */
+    char   task_name[200];   /* or "/recall only children", when that stands for a longer text */
 } FdAgent;
 
 const char *fd_agent_effort_name(int i);          /* wraps; low medium high */
@@ -162,15 +180,22 @@ void fd_agent_init(FdAgent *a, FdStore *store, const FdAgentCfg *cfg);
 void fd_agent_free(FdAgent *a);
 void fd_agent_reset(FdAgent *a);                  /* forget the conversation */
 
+/* Another model, or other settings of what it may see, in the middle of a conversation: it is told what there was
+ * so far, as much as it may see and has room for. A plan that waits is declined. Returns how many questions it does
+ * not hear of, because they are not for it: they stay, for the next one that may. */
+int  fd_agent_switch(FdAgent *a, const FdAgentCfg *cfg);
+/* The conversation so far: on(who, text) for each side of it, who = \1 the person, \2 the agent. */
+void fd_agent_tell(const FdAgent *a, void (*on)(char who, const char *text));
+
 /* Start a user turn. "/morning" style routine names expand to their task, and
- * @path opens a file or folder. /compact sums the conversation up, /resume goes
- * back to the one fd_agent_keep kept: the state is IDLE at once.
+ * @path opens a file or folder. /compact makes the conversation shorter, /resume goes
+ * back to the last one fd_agent_keep kept, /resume 12 to that one of fd_talk_list: the state is IDLE at once.
  * A plan still awaiting confirmation is declined first. */
 void fd_agent_user(FdAgent *a, const char *text);
 /* What a person writes while the agent works goes along with the next request.
  * False: not now, keep it until the turn is over. */
 bool fd_agent_add(FdAgent *a, const char *text);
-void fd_agent_keep(FdAgent *a);                   /* for /resume: when IDLE */
+void fd_agent_keep(FdAgent *a);                   /* for /resume and the list: when IDLE */
 const char *fd_agent_request(FdAgent *a);         /* NULL on OOM */
 /* What the next request will begin with, for a model to read ahead; asks for one
  * word. From malloc; NULL while the agent is at work. */

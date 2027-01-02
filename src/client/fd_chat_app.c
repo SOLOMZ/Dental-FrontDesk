@@ -200,8 +200,10 @@ static const char COMMANDS[] =
     "  /folder PATH       opens a folder or file to it for good (/folder ro PATH: only to read;\n"
     "                     /folder: which are open; /folder close 1)\n"
     "  /reset             new conversation\n"
-    "  /compact           sum the conversation up, to make room\n"
-    "  /resume            go on with the last conversation\n"
+    "  /compact           make the conversation shorter\n"
+    "  /history           earlier conversations; /history delete 12, /history delete all\n"
+    "  /resume            go on with the last one, /resume 12 with number 12\n"
+    "  /memory            what it remembers for good (say: remember that ...); /forget 3\n"
     "  /cost              tokens and dollars so far\n"
     "  /offline, /online  disconnect: nothing leaves this computer, in any FrontDesk program; and back\n"
     "  /outside           what an AI elsewhere gets: names and visit times only / all it asks for\n"
@@ -220,7 +222,8 @@ static const char *after(const char *line, const char *cmd) {
 }
 
 static void model_cmd(FdAgent *a, FdStore *store, const char *spec) {
-    FdChatLlm *llm = &a->cfg.llm, next;
+    FdAgentCfg to = a->cfg;
+    FdChatLlm *llm = &to.llm, next;
     if (!*spec) {
         printf("current: %s (%s, model %s)\n", where(llm), llm->anthropic ? "anthropic" : "openai-shape", llm->model);
         return;
@@ -237,12 +240,13 @@ static void model_cmd(FdAgent *a, FdStore *store, const char *spec) {
     if (strcmp(next.url, llm->url) == 0) snprintf(next.api_key, sizeof(next.api_key), "%s", llm->api_key);
     else { /* another place: another key, and no rights taken along */
         fd_chat_env_key(&next);
-        a->cfg.outside_all = false;
+        to.outside_all = false;
     }
-    fd_agent_reset(a); /* history belongs to the old model */
     *llm = next;
+    const int not = fd_agent_switch(a, &to);
     fd_agent_cfg_save(store, &a->cfg);
-    printf("[model] now: %s (%s), saved\n", where(llm), llm->model);
+    printf("[model] now: %s (%s), saved; %s\n", where(llm), llm->model, a->msgs.n ? "the conversation goes on" : "a new conversation");
+    if (not) printf("%d earlier questions are not for this AI: it is not told of them\n", not);
 }
 
 static void key_cmd(FdChatLlm *llm, const char *key) {
@@ -281,9 +285,11 @@ static bool command(FdAgent *a, FdStore *store, const char *line) {
         printf("[tls] %s\n", c->any_tls ? "ordinary connections will do as well" : "only quantum-safe connections");
     } else if (IS("/outside")) {
         if (fd_chat_llm_is_local(&c->llm)) { printf("[outside] this model is the clinic's own: nothing goes out\n"); return true; }
-        c->outside_all = !c->outside_all;
-        fd_agent_reset(a); /* what was said under the other rule is not for this one */
+        FdAgentCfg to = *c;
+        to.outside_all = !to.outside_all;
+        const int not = fd_agent_switch(a, &to); /* what was said under the other rule may not be for this one */
         fd_agent_cfg_save(store, c);
+        if (not) printf("%d earlier questions are not for this AI: it is not told of them\n", not);
         printf("[outside] %s\n", c->outside_all ? "it gets ALL it asks for: only with a signed HIPAA agreement (BAA)"
                : "it gets only names and visit times, and what you type");
     } else if (IS("/reset")) fd_agent_reset(a);

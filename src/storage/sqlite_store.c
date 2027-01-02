@@ -340,6 +340,17 @@ static const char *const MIGRATE[] = {
     " every INTEGER NOT NULL CHECK(every IN(0,1,7)),"
     " ran_utc INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '',"
     " said TEXT NOT NULL DEFAULT '') STRICT;",
+    /* Conversations with the agent, a row for each question with its answer; and what it was told to remember,
+     * which stands in its instructions: short, and not much of it, a small model has no room for more. */
+    "CREATE TABLE talks(turn_id INTEGER PRIMARY KEY, talk INTEGER NOT NULL,"
+    " at_utc INTEGER NOT NULL DEFAULT(unixepoch()), said TEXT NOT NULL) STRICT;"
+    "CREATE INDEX talks_by ON talks(talk);"
+    "CREATE TABLE memory(memory_id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE,"
+    " made_utc INTEGER NOT NULL DEFAULT(unixepoch())) STRICT;"
+    "CREATE TRIGGER memory_ok BEFORE INSERT ON memory WHEN length(new.title) NOT BETWEEN 1 AND 200 OR"
+    " length(new.title)+(SELECT total(length(title)) FROM memory WHERE title<>new.title)>2000 BEGIN SELECT RAISE(ABORT,"
+    "'what is to be remembered has 1 to 200 letters, and 2000 in all: shorten it, or forget something first'); END;"
+    "DELETE FROM settings WHERE k GLOB 'last_talk*';",
 };
 #define SCHEMA_VERSION ((int)(sizeof(MIGRATE) / sizeof(MIGRATE[0])))
 

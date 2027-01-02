@@ -46,6 +46,11 @@ static const SqlOp k_sql[] = {
       "INSERT INTO tasks(title,due_date,patient_id) VALUES(:title,:due_date,:patient_id)", false },
     { "set_task", "id done",
       "UPDATE tasks SET done=:done WHERE task_id=:id", false },
+    /* Every conversation begins with them from then on: a person says yes to each */
+    { "remember", "title",
+      "INSERT INTO memory(title) VALUES(trim(:title)) ON CONFLICT(title) DO UPDATE SET made_utc=unixepoch()", true },
+    { "forget", "id",
+      "DELETE FROM memory WHERE memory_id=:id", true },
     /* Fields left out keep their value; without qty nothing new is created, so
      * a misspelt name cannot turn into an empty item. */
     { "set_stock", "item qty? unit? category? reorder_at? target? expires? supplier? cost_dollars?",
@@ -547,6 +552,8 @@ static void scrub_all(JNode *n) {
     for (size_t i = 0; i < n->n_items; i++) scrub_all(n->items[i]);
     for (size_t i = 0; i < n->n_keys; i++) {
         JNode *const v = n->vals[i];
+        for (char *u = v->type == JJ_STR && strcmp(n->keys[i], "item") == 0 ? v->s : NULL; u && (u = strchr(u, '_')) != NULL;)
+            *u = ' '; /* a 2B model counted "face_masks", and then there were two of them */
         const fd_utc_t day = v->type == JJ_STR && strstr(n->keys[i], "date") ? day_word(v->s) : 0;
         char *s = day ? (char *)realloc(v->s, 16) : NULL, is[24] = "";
         if (s) fd_local_fmt(day, "%Y-%m-%d", v->s = s, 16);

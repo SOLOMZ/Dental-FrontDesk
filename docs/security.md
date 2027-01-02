@@ -54,7 +54,10 @@ none of this protects from. State: 2026-12-31.
   clinic of `fd_seed` is left alone. `fd_chat` and `fd_server` do not ask by themselves.
 - **`model-cache`**, where the model on this computer keeps its instructions, is not encrypted. There is no
   conversation and no patient in it, only our instructions and what you wrote into `agent/instructions.md`, which lies
-  readable beside it.
+  readable beside it. What the agent was told to remember is not in it either.
+- **Conversations with the agent** (the newest 50, for `/history`) and what it was told to remember are in the database, so
+  encrypted with it, and in its copies. One with a password in it is not kept. Deleting a patient leaves the name in a conversation about
+  them: `/history delete 12` or `/history delete all` removes it.
 - **Folders** are named by number alone, and `summary.txt` is no longer written. What somebody drops into a folder is
   encrypted when that patient's page opens, or at the next start.
 - **The second backup** of an encrypted clinic is encrypted in the same way and has the key file with it. It goes to
@@ -107,6 +110,9 @@ only thing the program offers it:
 - Numbers with many digits, birth dates and email addresses that you type are taken out before
   sending. **An illness that you write about is not**: write "move Doe to Friday", not why.
 - Files, X-rays and dictation stay here. Tasks that need more say so and ask for a local model.
+- When you change to it in the middle of a conversation it is not told what you asked a model that may see more.
+  Nor does a service that may see all but contact data hear the questions in which you gave a local model a number, a
+  birth date, an allergy or a file.
 - Every change still waits for your yes, as with any model.
 
 **Names and visit times at a dentist are health data too**, in law. Before using real ones:

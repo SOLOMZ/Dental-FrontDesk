@@ -34,7 +34,7 @@
 | `--ops FILE` | carries out [operations](#operations) from a file, after showing them |
 | `--timeout N` | gives up after N seconds of silence (300) |
 
-In it: `/auto` `/think` `/folder PATH` `/reset` `/compact` `/resume` `/cost` `/offline` `/online` `/outside` `/tls`
+In it: `/auto` `/think` `/folder PATH` `/reset` `/compact` `/history` `/resume` `/memory` `/forget N` `/cost` `/offline` `/online` `/outside` `/tls`
 `/models` `/model SPEC` `/key KEY` `/db` `/ops FILE` `/quit`, `@PATH` in a message, and the ready-made tasks
 `/morning` `/confirm` `/recall` `/billing` `/close` `/stock` and [your own](llm-chat.md#your-own-rules-and-tasks).
 
@@ -131,7 +131,6 @@ They are in the clinic's file, table `settings`, and are changed on the tab `F11
 | `voice_engine`, `voice_file`, `voice_model`, `voice_url` | speech to text | found by itself |
 | `folder_N`, `folders_upto` | what the agent may open | nothing |
 | `sms_...`, `ins_...`, `npi` | accounts for messages and insurers | not connected |
-| `last_talk`, `last_talk_at` | the last conversation, for `/resume` | |
 | `llm_used ...` | how often each model answered a person; for [automated tasks](user-guide.md#automated-tasks) | |
 | `nopin`, `demo` | sign-in skipped at the first start; a made-up clinic | |
 
@@ -181,6 +180,8 @@ clinic tables below it and `MIGRATE` in `src/storage/sqlite_store.c`.
 | `providers` | a dentist, hygienist ... |
 | `outbox_jobs` | a message or insurance check that waits |
 | `auto_tasks` | what the agent does at a set time, when next, and how it went the last time |
+| `talks` | the newest 50 conversations with the agent, a row of JSON for each question: for `/resume`. The agent cannot query it |
+| `memory` | what the agent was told to remember: every conversation begins with it |
 | `staff` | a sign-in: initials, PIN as a hash, the phone's key. The agent cannot read it |
 | `audit_log` | who did what and when, each entry with the hash of the one before |
 | `patient_flags` | whether there is a phone, birth date, allergy, without saying which: for the agent |
@@ -221,6 +222,7 @@ What the agent and `fd_chat --ops FILE` can do. A file holds one operation or a 
 | `add_claim`, `set_claim` | patient_id payer amount_dollars codes? note?; id status note? |
 | `add_recall`, `set_recall` | patient_id due_date kind?; id status due_date? |
 | `add_task`, `set_task` | title due_date? patient_id?; id done |
+| `remember`, `forget` | title; id. What every conversation begins with |
 | `set_stock` | item qty? unit? category? reorder_at? target? expires? supplier? cost_dollars? |
 | `receive_stock`, `use_stock` | item qty expires?; item qty |
 | `rename_stock`, `delete_stock` | item new_name; item |

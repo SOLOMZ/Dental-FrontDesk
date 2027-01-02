@@ -83,7 +83,7 @@ static int query_authorize(void *ud, int action, const char *a, const char *b,
     /* Subqueries and CTEs report a read with an empty column name. */
     if (b && b[0] == '\0' && a && sqlite3_strnicmp(a, "sqlite_", 7) != 0 &&
         sqlite3_stricmp(a, "settings") != 0 && sqlite3_stricmp(a, "staff") != 0 &&
-        sqlite3_stricmp(a, "llm_cache") != 0) {
+        sqlite3_stricmp(a, "llm_cache") != 0 && sqlite3_stricmp(a, "talks") != 0) {
         return SQLITE_OK;
     }
     snprintf(q->why, sizeof(q->why), "table %.40s is not available", a ? a : "?");
@@ -104,7 +104,7 @@ static void say_where(sqlite3 *db, char *out, size_t cap) {
     if (sqlite3_prepare_v2(db, "SELECT '. ' || ?1 || ' is a column of: ' || group_concat(m.name,', ')"
                            " FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE c.name=?1"
                            " AND m.type IN('table','view') AND m.name NOT IN('settings','staff',"
-                           "'llm_cache')", -1, &st, NULL) != SQLITE_OK) return;
+                           "'llm_cache','talks')", -1, &st, NULL) != SQLITE_OK) return;
     bind_text(st, 1, col);
     if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0)) {
         const size_t n = strlen(out);
@@ -267,6 +267,54 @@ void fd_llm_cache_put(FdStore *store, const char *key, const char *resp) {
     (void)fd_store_exec(store, "INSERT OR REPLACE INTO llm_cache(k,resp) VALUES(:k,:v)",
                         BINDS(FD_S("k", key), FD_S("v", resp)), NULL, NULL, 0);
     if (one) (void)fd_txn_commit(store);
+}
+
+/* ------------------------- conversations with the agent, and its memory ---------------- */
+
+bool fd_talk_add(FdStore *s, fd_id_t *talk, const char *said) {
+    char n[24];
+    if (fd_txn_begin(s) != FD_OK) return false;
+    bool ok = *talk || ask(s->db, "SELECT coalesce(max(talk),0)+1 FROM talks", NULL, n, sizeof(n));
+    const fd_id_t to = *talk ? *talk : ok ? strtoll(n, NULL, 10) : 0;
+    ok = ok && fd_store_exec(s, "INSERT INTO talks(talk,said) VALUES(:t,:s)", BINDS(FD_I("t", to), FD_S("s", said)), NULL, NULL, 0) == FD_OK;
+    if (ok && !*talk) ok = run(s->db, "DELETE FROM talks WHERE talk NOT IN(SELECT talk FROM talks GROUP BY talk ORDER BY max(turn_id) DESC LIMIT 50)");
+    if (!ok) fd_txn_rollback(s);
+    if (!ok || fd_txn_commit(s) != FD_OK) return false;
+    *talk = to;
+    return true;
+}
+
+bool fd_talk_get(FdStore *s, fd_id_t *talk, FdStr *out) {
+    sqlite3_stmt *st = NULL;
+    const size_t from = out->n;
+    if (sqlite3_prepare_v2(s->db, "SELECT said,talk FROM talks WHERE talk=CASE ?1 WHEN 0 THEN (SELECT talk FROM talks ORDER BY turn_id DESC "
+                           "LIMIT 1) ELSE ?1 END ORDER BY turn_id", -1, &st, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, *talk);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        str_add(out, text_at(st, 0));
+        str_add(out, "\n");
+        *talk = sqlite3_column_int64(st, 1);
+    }
+    sqlite3_finalize(st);
+    return out->n > from && !out->oom;
+}
+
+bool fd_talk_list(FdStore *s, char *out, size_t cap) {
+    return ask(s->db, "SELECT group_concat(t,char(10)) FROM (SELECT talk||strftime(' %Y-%m-%d %H:%M ',max(at_utc),'unixepoch','localtime')||"
+               "(SELECT replace(substr(f.said->>'q',1,90),char(10),' ') FROM talks f WHERE f.talk=g.talk ORDER BY f.turn_id LIMIT 1) AS t "
+               "FROM talks g GROUP BY talk ORDER BY max(turn_id) DESC)", NULL, out, cap) && out[0];
+}
+
+FdStatus fd_talk_delete(FdStore *s, fd_id_t talk) {
+    FdStatus st = fd_txn_begin(s);
+    if (st != FD_OK) return st;
+    st = fd_store_exec(s, "DELETE FROM talks WHERE :t IN(talk,0)", BINDS(FD_I("t", talk)), NULL, NULL, 0);
+    return fd_txn_end(s, st, "DESK", "TALK_DELETED", "talk=%lld", (long long)talk);
+}
+
+bool fd_memory_list(FdStore *s, char *out, size_t cap) {
+    return ask(s->db, "SELECT group_concat(t,char(10)) FROM (SELECT memory_id||' '||replace(title,char(10),' ') AS t FROM memory "
+               "ORDER BY memory_id)", NULL, out, cap) && out[0];
 }
 
 uint64_t fd_store_stamp(FdStore *s) {

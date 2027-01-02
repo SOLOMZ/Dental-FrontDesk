@@ -119,6 +119,7 @@ static bool said_before(FdAgent *a, const Call *x, const char *out, bool keep) {
     const size_t len[] = { strlen(part[0]), in ? in->raw_len : 0, strlen(out) };
     uint64_t h = 0;
     for (int i = 0; i < 3; i++) h = fnv(fnv(h, part[i], len[i]), "", 1); /* a zero between them */
+    if (out[0] != '\1') h = fnv(h, (const char *)&a->shrunk, sizeof(a->shrunk)); /* what was left out since may be asked for again */
     const unsigned max = sizeof(a->past) / sizeof(a->past[0]);
     for (unsigned i = 0; i < a->n_past && i < max; i++)
         if (a->past[i] == h) return true;
@@ -207,7 +208,13 @@ static int op_doubt(const FdAgent *a, const char *low, const Said *said, int n, 
         !fits(low, "allerg|react|intoleran|sensitiv|حساسي|تحسس"))
         return snprintf(out, cap, "the user did not call it an allergy. What else is to be remembered of a patient is a note: "
                         "{\"op\":\"add_note\",\"patient_name\":..,\"author\":who says it,\"body\":what}"), 1;
+    const fd_id_t line = strcmp(op, "forget") == 0 ? known_line(a, low, NULL) : 0;
+    if (line && j_num(o, "id", &d) && d != (double)line)
+        return snprintf(out, cap, "that is another number: what the user wants to forget is {\"op\":\"forget\",\"id\":%lld}", (long long)line), 2;
     const char *const body = strcmp(op, "add_note") == 0 ? j_str(o, "body") : NULL;
+    if (body && !a->named && fits(low, "remember&!remember to|from now on|keep in mind|تذكر أن|تذكّر أن|من الآن فصاعد"))
+        return snprintf(out, cap, "that is about the clinic and no patient. Send {\"op\":\"remember\",\"title\":what the user said}. Only if "
+                        "they do mean a patient"), 1;
     for (int i = 0; body && i < n; i++) { /* "sensitive to cold" is no note without its "tooth 14" */
         Said in[16];
         const int m = numbers(body, in, 16);
@@ -230,6 +237,13 @@ static int op_doubt(const FdAgent *a, const char *low, const Said *said, int n, 
                         said[0].v * said[1].v), 1;
     Appointment now = { 0 };
     const bool there = visit && visit_now(a->store, op, o, &now);
+    if (there && jd_get(o, "date") && now.visit_state != VISIT_BOOKED && !strstr(s_times, fd_local_fmt(now.start_utc, "%H:%M", y, sizeof(y)))) {
+        char open[400];
+        (void)visits_of(a->store, now.patient_id, false, open, sizeof(open));
+        const fd_id_t next = only_one(open, " BOOKED");
+        if (next) return snprintf(out, cap, "the visit at %s is %s already, and another one is still to come: send \"id\":%lld for that. Only if the "
+                                  "first one is meant", y, fd_visit_state_str(now.visit_state), (long long)next), 1;
+    }
     if (visit && chair > 0 && !seat)
         return snprintf(out, cap, "the user said chair %g: send \"chair\":%g", chair, chair), 1;
     if (visit) { /* the day in one call and the time in the next: then one of them was forgotten */
@@ -369,7 +383,7 @@ static size_t ops_of(const JNode *in, const JNode **ops, JNode **parsed) {
 }
 static const JNode *op_at(const JNode *ops, size_t i) { return ops->type == JJ_ARR ? ops->items[i] : ops; }
 
-static void clocks(const FdAgent *a) { /* for of_that_time() */
+static void clocks(const FdAgent *a) { /* for of_that_time() and only_one() */
     char low[sizeof(a->asked)];
     Said said[32];
     size_t w = 0;
@@ -378,6 +392,9 @@ static void clocks(const FdAgent *a) { /* for of_that_time() */
     lower(low);
     for (int i = 0, n = numbers(low, said, 32); i < n; i++)
         if (said[i].clock) fd_chat_sbadd(s_times, sizeof(s_times), &w, "%02d:%02d ", hour_of(&said[i]), said[i].min);
+    FdStr t = { 0 };
+    say_days(low, &t, s_day);
+    free(t.p);
 }
 
 /* Did the user say that this has happened? "came back" is RETURNED: who comes back has been there. */
@@ -420,10 +437,19 @@ static bool doubt(FdAgent *a, const Call *x, char *out, size_t cap) {
     char low[sizeof(a->asked)], why[500];
     const JNode *ops;
     JNode *parsed;
-    if (!fd_chat_llm_is_local(&a->cfg.llm) || few(a) || strcmp(x->name, "act") != 0) return false;
-    const size_t count = ops_of(x->input, &ops, &parsed);
+    if (few(a) || strcmp(x->name, "act") != 0) return false;
+    size_t count = ops_of(x->input, &ops, &parsed);
     snprintf(low, sizeof(low), "%s", a->asked);
     lower(low);
+    for (size_t i = 0; i < count; i++) { /* a note in a record or a file said it: it would stand in every conversation */
+        const char *const op = j_str(op_at(ops, i), "op");
+        if (!op || (strcmp(op, "remember") != 0 && strcmp(op, "forget") != 0) ||
+            fits(low, "remember|forget|from now on|keep in mind|always|never|no longer|memor|تذكر|تذكّر|انس|ذاكر|من الآن|دائم")) continue;
+        jnode_free(parsed);
+        return snprintf(out, cap, "Not done: only the user says what is to be remembered or forgotten, and they said nothing of it. "
+                        "Answer them in words now."), true;
+    }
+    if (!fd_chat_llm_is_local(&a->cfg.llm)) count = 0;
     const int nums = numbers(low, said, 32);
     int is = said_before(a, x, "\1doubt", false) && !a->unthought ? -1 : 0; /* -1: only what may not be done at all */
     for (size_t i = 0; is < 1 && i < count; i++) {
@@ -690,6 +716,9 @@ static void call_remind(FdAgent *a, bool did, const Round *r, char *out, size_t 
 
 /* The turn ends with a->reply, as if the model had said it. */
 static void say_instead(FdAgent *a) {
+    str_none(&a->said);
+    str_add(&a->said, a->reply);
+    a->plain = strlen(a->reply);
     msg_open(a, "assistant");
     str_json(&a->msgs, a->reply);
     str_add(&a->msgs, "}");
@@ -721,7 +750,9 @@ static void run_calls(FdAgent *a, bool approved) {
         const bool act = call_acts(a, &x, &file);
         const bool ok = call_run(a, &x, i, act, file != 0, approved, &r, out, cap, most);
         s_steps = false;
+        if (ok && !few(a)) turn_call(a, x.name, x.input, out);
         call_learn(a, &x, act, file != 0, ok, calls->n_items == 1, &r, out, cap);
+        if (ok && few(a)) turn_call(a, x.name, x.input, out); /* only now it holds no more than that one may see */
         if (local && i + 1 == calls->n_items) call_remind(a, act && ok, &r, out, cap);
         if (anthropic) str_add(&a->msgs, comma);
         str_add(&a->msgs, anthropic ? "{\"type\":\"tool_result\",\"tool_use_id\":" : ",{\"role\":\"tool\",\"tool_call_id\":");
@@ -768,5 +799,5 @@ static void finish_calls(FdAgent *a, bool approved) {
                         "\"continue\" to go on, or narrow the task.");
     /* what it just read is needed now; what came before can be summed up */
     const size_t room = history_room(a) * (fd_chat_llm_is_local(&a->cfg.llm) ? 1 : 3);
-    if (a->state == FD_AGENT_NEED_LLM && a->msgs.n > room && a->cut > room / 3) (void)fold_begin(a);
+    if (a->state == FD_AGENT_NEED_LLM && a->msgs.n > room && a->cut > room / 3) (void)(shrinks(a) ? shrink(a, room / 2, RESULT_CAP) : fold_begin(a));
 }

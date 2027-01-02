@@ -146,23 +146,26 @@ static void cf_save(TuiApp *app) {
     }
     g_cf.llm.anthropic = l.anthropic;
     const FdChatLlm *o = &g_agent.cfg.llm;
-    /* History belongs to the model, account and privacy level it was made
-     * under: start afresh when any of them changes. */
-    if (strcmp(o->url, g_cf.llm.url) || strcmp(o->model, g_cf.llm.model) ||
+    /* Another model, account or privacy level: it is told the conversation so far, as far as it may hear of it. */
+    const bool other = strcmp(o->url, g_cf.llm.url) || strcmp(o->model, g_cf.llm.model) ||
         strcmp(o->api_key, g_cf.llm.api_key) || strcmp(o->file, g_cf.llm.file) ||
         !g_agent.cfg.share != !g_cf.share || (!g_cf.share && strcmp(o->host, g_cf.llm.host)) ||
-        g_agent.cfg.contact != g_cf.contact || fd_agent_outside(&g_agent.cfg) != fd_agent_outside(&g_cf)) {
-        fd_agent_reset(&g_agent);
-        set_mood(FD_MOOD_IDLE, 0);
-    }
+        g_agent.cfg.contact != g_cf.contact || fd_agent_outside(&g_agent.cfg) != fd_agent_outside(&g_cf);
     if (strcmp(g_agent.cfg.voice.file, g_cf.voice.file) ||
         g_agent.cfg.voice.engine != g_cf.voice.engine) g_voice.room = 0;
     const bool begins = g_cf.share && !g_agent.cfg.share;
+    const int not = other ? fd_agent_switch(&g_agent, &g_cf) : 0;
+    if (other) set_mood(FD_MOOD_IDLE, 0);
     g_agent.cfg = g_cf;
     fd_agent_cfg_save((FdStore *)app->store, &g_cf);
     app->active_modal = MODAL_NONE;
     app->renderer.full_redraw = true;
     toast(app, "Settings saved (API keys: this session only)");
+    if (not) {
+        char b[160];
+        snprintf(b, sizeof(b), T("%d earlier questions are not for this AI: it is not told of them"), not);
+        toast(app, b);
+    }
     if (!g_preload) return;
     if (!fd_llm_is(&g_agent.cfg.llm)) fd_llm_stop();
     g_warmed = false;
